@@ -1,0 +1,10 @@
+# Training and ONNX export only (not needed to run the server)
+--extra-index-url https://download.pytorch.org/whl/cpu
+torch>=2.3
+torchvision>=0.18
+onnx>=1.16
+onnxruntime>=1.18
+numpy
+pillow
+matplotlib
+scikit-learn

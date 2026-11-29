@@ -14,6 +14,7 @@ in any of 13 Indian languages.
 ![Python](https://img.shields.io/badge/Python-3.11-3776AB?logo=python&logoColor=white)
 ![Flask](https://img.shields.io/badge/Flask-3.1-000000?logo=flask)
 ![PyTorch](https://img.shields.io/badge/PyTorch-MobileNetV2-EE4C2C?logo=pytorch&logoColor=white)
+![ONNX Runtime](https://img.shields.io/badge/ONNX_Runtime-inference-005CED?logo=onnx&logoColor=white)
 ![Groq](https://img.shields.io/badge/LLM-Groq-F55036)
 
 [Screenshots](#screenshots) · [Deploy for free](DEPLOY.md) · [Report a bug](https://github.com/Ankit-Basu/KrishiVaaniAI/issues)
@@ -45,8 +46,8 @@ The UI is a pixel-art interface built with plain HTML/CSS/JS (no build step): pi
 
 ## Engineering notes
 
-- **One deployable.** Flask serves the static site and the API, so one Docker image runs everything (Hugging Face Spaces, free).
-- **Fast and frugal.** CPU-only PyTorch; weather cached 10 min per ~1 km cell, mandi prices 30 min, translated remedies 24 h. This cuts latency and keeps free API quotas intact.
+- **One deployable.** Flask serves the static site and the API, so one free Render web service (or one Docker image) runs everything.
+- **Fast and frugal.** Trained in PyTorch, served with ONNX Runtime: identical predictions (checked by `training/export_onnx.py`), ~150 MB RAM instead of ~700 MB, 0.7 s cold start. Weather cached 10 min per ~1 km cell, the day's mandi dataset fetched once an hour and filtered locally, translated remedies cached 24 h.
 - **Abuse protection.** Several Groq keys used in rotation, skipping any key that is rate-limited or rejected; per-IP rate limit on the LLM-backed endpoints (`RATE_LIMIT_PER_MIN`), input length caps, a 16 MB upload limit, language codes validated against an allow-list.
 - **Safe by default.** The static route can't serve `.env` or source files. Errors never echo upstream exceptions (they can contain API keys), and `/healthz` reports only *whether* keys are set.
 - **Honest ML.** Below 60% confidence the UI says "Not sure", explains why and shows the alternatives instead of guessing.
@@ -69,7 +70,7 @@ The UI is a pixel-art interface built with plain HTML/CSS/JS (no build step): pi
 ```mermaid
 flowchart LR
     U[Farmer's phone<br/>web/ — HTML, CSS, JS] -->|/api/*| F[Flask app.py]
-    F --> M[MobileNetV2<br/>model/*.pth]
+    F --> M[MobileNetV2 on ONNX Runtime<br/>model/leaf_disease.onnx]
     F --> G[Groq LLM<br/>chat + translation]
     F --> W[OpenWeatherMap]
     F --> A[AGMARKNET<br/>data.gov.in]
@@ -84,7 +85,8 @@ One Flask process serves both the website and the API, so a single deploy is eno
 KrishiVaaniAI/
 ├── app.py                 # Flask server: serves web/ and the /api/* endpoints
 ├── model/
-│   ├── mobilenetv2_leaf_disease_final.pth   # trained weights (9 MB)
+│   ├── leaf_disease.onnx                    # model the server runs (9 MB)
+│   ├── mobilenetv2_leaf_disease_final.pth   # PyTorch weights from training
 │   └── index_to_name.json                   # class index → label
 ├── docs/screenshots/      # images used in this README
 ├── web/                   # the website (static, no build step)
@@ -98,13 +100,16 @@ KrishiVaaniAI/
 ├── .github/workflows/ci.yml  # tests + Docker build on every push
 ├── training/
 │   ├── train_mobilenetv2_leaf_disease.ipynb
-│   └── split_train_val.py # 80/20 train/val split helper
+│   ├── split_train_val.py # 80/20 train/val split helper
+│   ├── export_onnx.py     # .pth -> .onnx, verifies identical output
+│   └── requirements.txt   # PyTorch training stack
 ├── scripts/
 │   └── smoke_test.py      # checks a running server end to end
-├── requirements.txt       # includes CPU-only PyTorch
+├── leaf_model.py          # ONNX Runtime inference + preprocessing
+├── requirements.txt       # server deps (no PyTorch)
 ├── requirements-dev.txt   # + pytest
-├── Dockerfile             # Hugging Face Spaces / any Docker host
-├── render.yaml            # Render blueprint
+├── Dockerfile             # any Docker host
+├── render.yaml            # Render blueprint (recommended free host)
 ├── netlify.toml           # Netlify: static site + /api proxy
 ├── vercel.json            # Vercel: static site + /api proxy
 ├── .env.example
@@ -166,7 +171,7 @@ Analyze, chat and TTS return `429` when the per-IP rate limit is hit.
 
 ## Deploy for free
 
-Short version: push this repo to a **Hugging Face Space (Docker)**, add the three keys as secrets, done.
+Short version: on **Render**, *New → Blueprint →* this repo, paste the three keys, done (free plan, `render.yaml` is included).
 Optionally put the front-end on **Vercel** or **Netlify** and point `/api` at the Space.
 Full steps: **[DEPLOY.md](DEPLOY.md)**.
 
@@ -181,7 +186,7 @@ Training notebook: [training/train_mobilenetv2_leaf_disease.ipynb](training/trai
 | Training | 5 epochs, batch 32, Adam (lr 1e-4) |
 | Test accuracy | **99.44%** on 4,134 images |
 | Macro precision / recall / F1 | 99.51% / 99.48% / 99.49% |
-| Size / speed | 9.2 MB, ~50 ms per image on a laptop CPU |
+| Size / speed | 8.9 MB ONNX, ~50 ms per image on a laptop CPU |
 
 <details>
 <summary>Per-class results</summary>

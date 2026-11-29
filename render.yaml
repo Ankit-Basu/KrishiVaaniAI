@@ -1,15 +1,15 @@
-# Render Blueprint (free plan has 512 MB RAM — tight for PyTorch; Hugging Face Spaces is the recommended free host)
+# Render Blueprint: one free web service runs the whole app (site + API + leaf model).
+# The model runs on onnxruntime, so the app uses ~150 MB RAM and fits the free 512 MB plan.
 services:
   - type: web
     name: krishivaani
     runtime: python
     plan: free
     region: singapore
-    buildCommand: |
-      pip install --upgrade pip
-      pip install -r requirements.txt
+    buildCommand: pip install --upgrade pip && pip install -r requirements.txt
     startCommand: gunicorn app:app --bind 0.0.0.0:$PORT --workers 1 --threads 4 --timeout 120
     healthCheckPath: /healthz
+    autoDeploy: true
     envVars:
       - key: PYTHON_VERSION
         value: 3.11.9

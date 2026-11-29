@@ -1,73 +1,64 @@
 # Hosting KrishiVaani AI for free
 
-The app is a single Flask server that serves both the website and the `/api/*` endpoints, and it runs a
-PyTorch model. PyTorch needs about 600–800 MB of RAM, so most "free web service" tiers (Render free = 512 MB)
-are too small. **Hugging Face Spaces** gives you a free 2 vCPU / 16 GB RAM container, so that's the recommended host.
+The app is a single Flask server that serves both the website and the `/api/*` endpoints. The leaf model
+runs on **onnxruntime** (no PyTorch), so the whole app needs only about **150 MB of RAM** and fits the
+free tier of ordinary Python hosts. **Render** is the recommended host: free, deploys from GitHub, HTTPS included.
+
+> Hugging Face now needs a paid plan for Docker Spaces, and a free *Static* Space can't run the Python server,
+> so it isn't used here.
 
 ## 0. Get the free API keys
 
 | Key | Where | Used for |
 |---|---|---|
-| `GROQ_API_KEYS` | https://console.groq.com/keys (one or more keys, comma-separated, no spaces needed) | Chat answers and translated remedies |
-| `OPENWEATHER_API_KEY` | https://home.openweathermap.org/api_keys (free "Current weather" plan) | Weather card |
-| `MANDI_API_KEY` | https://data.gov.in → sign up → *My Account* → API key | Mandi prices (AGMARKNET) |
+| `GROQ_API_KEYS` | https://console.groq.com/keys (one or more keys, comma-separated) | Chat answers and translated remedies |
+| `OPENWEATHER_API_KEY` | https://home.openweathermap.org/api_keys (free "Current weather" plan; new keys can take ~2 h to activate) | Weather card, and the state used for mandi prices |
+| `MANDI_API_KEY` | https://data.gov.in → sign in → your name → *My Account* → API key | Mandi prices (AGMARKNET) |
 
-Optional: `GROQ_MODEL` (default `openai/gpt-oss-120b`) if Groq retires the model. You can use `GEMINI_API_KEY` instead of Groq; it is used only when `GROQ_API_KEYS` is empty.
+Optional: `GROQ_MODEL` (default `openai/gpt-oss-120b`) if Groq retires the model. You can use `GEMINI_API_KEY`
+instead of Groq; it is used only when `GROQ_API_KEYS` is empty.
 
-## 1. Recommended: Hugging Face Spaces (Docker) — free, always the full app
+## 1. Recommended: Render (free web service)
 
-1. Create an account at https://huggingface.co and click **New → Space**.
-2. Name it (e.g. `krishivaani`), choose **SDK: Docker → Blank**, hardware **CPU basic (free)**, visibility **Public**.
-3. In the new Space, open **Settings → Variables and secrets** and add three **Secrets**:
-   `GROQ_API_KEYS`, `OPENWEATHER_API_KEY`, `MANDI_API_KEY`.
-4. Upload the code. Easiest is the web UI: **Files → Add file → Upload files**, and drag in:
-   `Dockerfile`, `app.py`, `requirements.txt`, and the whole `model/` and `web/` folders.
-   Do **not** upload the project `README.md` — the Space's own README holds its config.
-5. Open the Space's `README.md` and make sure its header contains:
+1. Sign in at https://render.com with your GitHub account.
+2. Click **New → Blueprint**, connect GitHub if asked, and pick the `KrishiVaaniAI` repository.
+   Render reads `render.yaml` and shows one web service called `krishivaani` on the **Free** plan.
+3. It asks for the three secrets: paste `GROQ_API_KEYS` (all keys on one line, separated by commas),
+   `OPENWEATHER_API_KEY` and `MANDI_API_KEY`. Click **Apply** / **Deploy Blueprint**.
+4. The first build takes about 3–5 minutes. Your app is live at `https://krishivaani.onrender.com`
+   (Render adds a suffix if that name is taken; the dashboard shows the real URL).
+5. Open `https://<your-app>.onrender.com/healthz`. All three `configured` values should be `true`.
+   A `false` means that key is missing or misspelled: fix it under **Environment** and the service redeploys.
 
-   ```yaml
-   ---
-   title: KrishiVaani AI
-   sdk: docker
-   app_port: 7860
-   ---
-   ```
+Prefer clicking instead of the Blueprint? **New → Web Service** → pick the repo, then:
+Runtime **Python 3**, Build command `pip install -r requirements.txt`,
+Start command `gunicorn app:app --bind 0.0.0.0:$PORT --workers 1 --threads 4 --timeout 120`,
+Instance type **Free**, add the three keys under *Environment Variables*, and set
+`PYTHON_VERSION` = `3.11.9`.
 
-6. The Space builds automatically (≈5 min). Your app is live at `https://<user>-krishivaani.hf.space`.
-7. Open `https://<user>-krishivaani.hf.space/healthz`. All three `configured` values should be `true`;
-   a `false` means that secret is missing or misspelled. (Restart the Space after changing secrets.)
+Every push to `main` redeploys automatically.
 
-Share the direct `*.hf.space` link, not the `huggingface.co/spaces/...` page: that page shows the app inside an
-iframe, where browsers may block the microphone, location and "Install app".
+Notes:
+- Free services **sleep after 15 minutes** without visitors. The next visit wakes it (about 30–60 s), then it's fast.
+- Geolocation and the microphone need HTTPS; `*.onrender.com` is HTTPS, so both work.
 
-Prefer git? Clone the Space, copy the same files in, then (binary files must go through LFS on HF):
+## 2. Optional: front-end on Vercel or Netlify (free)
 
-```bash
-git lfs install
-git lfs track "*.pth" "*.jpg" "*.png" "*.webp"
-git add .gitattributes . && git commit -m "Deploy KrishiVaani" && git push
-```
+Render serves the whole site already, so this is optional. It gives you a second URL whose page loads
+instantly even while the backend is waking up.
 
-Notes: free Spaces sleep after ~48 h without visitors and wake on the next visit (first load ~30 s).
-Geolocation and the microphone need HTTPS — `*.hf.space` is HTTPS, so both work.
-
-## 2. Optional: nicer URL for the front-end (Netlify or Vercel, free)
-
-Keep the Space as the backend, and host only the static page elsewhere:
-
-- **Vercel**: in `vercel.json`, replace `https://YOUR-BACKEND-URL` with your Space URL and push, then
+- **Vercel**: in `vercel.json`, replace `https://YOUR-BACKEND-URL` with your Render URL and push, then
   *Add New → Project → import the repo*, framework preset **Other**, leave build settings empty
   (`vercel.json` already sets the output folder to `web/`, and `.vercelignore` keeps the Python files out).
-- **Netlify**: in `netlify.toml`, replace `https://YOUR-BACKEND-URL` with your Space URL and push, then
+- **Netlify**: in `netlify.toml`, replace `https://YOUR-BACKEND-URL` with your Render URL and push, then
   *Add new site → Import from GitHub*. `netlify.toml` already publishes `web/`.
 
-Both forward `/api/*` to the Space, so nothing else changes.
+Both forward `/api/*` to Render, so nothing else changes.
 
-## 3. Alternative: Render (free, but tight)
+## 3. Other hosts
 
-`render.yaml` is ready: *New → Blueprint →* pick the repo, then fill in the three keys.
-The free plan has 512 MB RAM and sleeps after 15 min idle; PyTorch may hit the memory limit and restart.
-Use this only if Hugging Face isn't an option.
+The `Dockerfile` runs anywhere that takes a container (Koyeb, Fly.io, Railway, Google Cloud Run,
+or a paid Hugging Face Docker Space). It listens on `$PORT` (default 7860) and needs the same three keys.
 
 ## Run locally
 
@@ -76,14 +67,16 @@ See [README.md](README.md#run-it-locally).
 ## Check a deployment
 
 ```bash
-python scripts/smoke_test.py https://<user>-krishivaani.hf.space path/to/leaf.jpg
+python scripts/smoke_test.py https://<your-app>.onrender.com path/to/leaf.jpg
 ```
 
 ## Before a demo
 
-- Open the site a few minutes early: a sleeping free Space takes ~30 s to wake up.
+- Open the site a minute or two early so a sleeping free service has woken up.
 - Keep 2–3 real tomato / potato / pepper leaf photos on your phone. PlantVillage-style photos (one leaf,
   plain background) give the most confident results; anything else shows the "Not sure" warning, by design.
 - Try one question in Hindi (or another language) and tap **Listen** to show voice output.
+- Ask "Should I sell my wheat now?" with a state that has wheat prices today (e.g. Uttar Pradesh):
+  the answer quotes that day's real mandi prices.
 - On Android Chrome, use **Install app** to show it running as an installed app.
 - `RATE_LIMIT_PER_MIN` (default 30 per IP per endpoint) protects your free Groq quota if the link is shared.

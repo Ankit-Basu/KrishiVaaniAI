@@ -1,9 +1,7 @@
-# CPU-only PyTorch wheels (much smaller than the default CUDA builds on Linux)
---extra-index-url https://download.pytorch.org/whl/cpu
-torch>=2.3,<3
-torchvision>=0.18
-
-numpy<3
+# Server dependencies. The leaf model runs with onnxruntime, so PyTorch is not needed here
+# (training/requirements.txt has the training stack).
+onnxruntime>=1.18
+numpy>=1.26
 pillow>=10
 Flask==3.1.1
 flask-cors==6.0.1

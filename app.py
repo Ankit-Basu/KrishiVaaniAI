@@ -12,7 +12,6 @@ import base64
 import difflib
 import io
 import itertools
-import json
 import mimetypes
 import os
 import re
@@ -24,13 +23,12 @@ from concurrent.futures import ThreadPoolExecutor
 from functools import wraps
 
 import requests
-import torch
 from dotenv import load_dotenv
 from flask import Flask, jsonify, request, send_from_directory
 from flask_cors import CORS
 from gtts import gTTS
-from PIL import Image
-from torchvision import models, transforms
+
+from leaf_model import LeafModel
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 WEB_DIR = os.path.join(BASE_DIR, 'web')
@@ -60,38 +58,15 @@ MANDI_URL = 'https://api.data.gov.in/resource/9ef84268-d588-465a-a308-a864a43d00
 # ---------------------------------------------------------------------------
 # Model
 # ---------------------------------------------------------------------------
-with open(os.path.join(MODEL_DIR, 'index_to_name.json'), 'r') as f:
-    idx_to_class = {int(k): v for k, v in json.load(f).items()}
-
-
-def load_model(model_path):
-    net = models.mobilenet_v2(num_classes=len(idx_to_class))
-    state = torch.load(model_path, map_location='cpu')
-    if isinstance(state, torch.nn.DataParallel):
-        state = state.module
-    net.load_state_dict(state)
-    net.eval()
-    return net
-
-
-model = load_model(os.path.join(MODEL_DIR, 'mobilenetv2_leaf_disease_final.pth'))
-
-preprocess = transforms.Compose([
-    transforms.Resize(256),
-    transforms.CenterCrop(224),
-    transforms.ToTensor(),
-    transforms.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225]),
-])
+# MobileNetV2 trained in PyTorch, exported to ONNX (training/export_onnx.py) and run with
+# onnxruntime: same predictions, ~150 MB RAM instead of ~700 MB with PyTorch.
+leaf_model = LeafModel(MODEL_DIR)
+idx_to_class = leaf_model.classes
 
 
 def predict_image(image_bytes, k=3):
     """Return the top-k [(class_name, probability 0..1), ...] for a leaf photo, best first."""
-    image = Image.open(io.BytesIO(image_bytes)).convert('RGB')
-    with torch.no_grad():
-        logits = model(preprocess(image).unsqueeze(0))
-    probs = torch.nn.functional.softmax(logits[0], dim=0)
-    top = torch.topk(probs, k=min(k, len(idx_to_class)))
-    return [(idx_to_class[i.item()], float(p.item())) for p, i in zip(top.values, top.indices)]
+    return leaf_model.predict(image_bytes, k=k)
 
 
 # Field-level remedies for the model's 15 classes (PlantVillage subset)
@@ -477,7 +452,7 @@ def too_large(_):
 def healthz():
     return jsonify({
         'ok': True,
-        'model': {'arch': 'mobilenet_v2', 'classes': len(idx_to_class)},
+        'model': {'arch': 'mobilenet_v2', 'runtime': 'onnxruntime', 'classes': len(idx_to_class)},
         'configured': {  # booleans only, never the keys
             'llm': bool(GROQ_API_KEYS or GEMINI_API_KEY),
             'openweather': bool(OPENWEATHER_API_KEY),
@@ -600,6 +575,8 @@ PreferredLanguage: {lang}
 - Reply in the preferred language, in plain text: no Markdown, no asterisks, no headings, no tables.
 - Keep it short and practical: at most about 120 words, or up to 5 short numbered steps.
 - Give doses per litre or per acre where relevant, and mention safety (gloves, waiting period) for chemicals.
+- Only quote mandi prices that appear in MandiPrices above. Never invent prices, trends or percentages;
+  if the needed prices are missing, say so and suggest picking the state and crop in the Mandi prices card.
 
 ### YourResponse
 """

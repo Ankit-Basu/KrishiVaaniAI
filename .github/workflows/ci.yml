@@ -31,7 +31,7 @@ jobs:
     needs: test
     steps:
       - uses: actions/checkout@v4
-      - name: Build the Hugging Face image
+      - name: Build the Docker image
         run: docker build -t krishivaani .
       - name: Start it and hit /healthz
         run: |

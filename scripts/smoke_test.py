@@ -2,7 +2,7 @@
 
 Usage:
     python scripts/smoke_test.py                       # http://localhost:5000
-    python scripts/smoke_test.py https://you.hf.space  # deployed app
+    python scripts/smoke_test.py https://krishivaani.onrender.com  # deployed app
     python scripts/smoke_test.py URL path/to/leaf.jpg  # also test /api/analyze
 """
 import sys

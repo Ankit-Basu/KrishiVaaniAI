@@ -9,3 +9,4 @@ scripts
 tests
 .github
 docs
+model/*.pth
