@@ -24,6 +24,19 @@ class FakeResponse:
         if self.status_code >= 400:
             raise RuntimeError(f'HTTP {self.status_code}')
 
+    # streaming interface used by the relay download
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def iter_content(self, chunk_size=1):
+        import json
+        body = json.dumps(self._payload).encode()
+        for i in range(0, len(body), chunk_size):
+            yield body[i:i + chunk_size]
+
 
 WEATHER_JSON = {
     'name': 'Pune',
@@ -287,6 +300,19 @@ def test_mandi_uses_relay_when_configured(client, monkeypatch):
     data = client.get('/api/mandi?state=Punjab&commodity=Wheat').get_json()
     assert data['summary']['markets'] == 30 and seen == ['https://relay.example/api/mandi-day']
     assert client.get('/healthz').get_json()['mandi']['via'] == 'relay'
+
+
+def test_relay_download_has_a_total_deadline(monkeypatch):
+    class Trickle(FakeResponse):
+        def iter_content(self, chunk_size=1):
+            while True:  # a server that keeps sending a byte now and then, forever
+                time.sleep(0.05)
+                yield b' '
+    monkeypatch.setattr(server.requests, 'get', lambda *a, **k: Trickle({}))
+    t = time.monotonic()
+    with pytest.raises(TimeoutError):
+        server._get_json_with_deadline('https://relay.example/x', deadline=0.3)
+    assert time.monotonic() - t < 2
 
 
 def test_chat_reply_markdown_is_stripped(client, monkeypatch):

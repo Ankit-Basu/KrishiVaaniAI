@@ -12,6 +12,7 @@ import base64
 import difflib
 import io
 import itertools
+import json
 import mimetypes
 import os
 import re
@@ -345,12 +346,31 @@ def _mandi_page(offset):
     return resp.json()
 
 
+MANDI_DOWNLOAD_DEADLINE = 40  # seconds for the whole relay download, not per read
+
+
+def _get_json_with_deadline(url, deadline=MANDI_DOWNLOAD_DEADLINE):
+    """GET a JSON document, giving up after `deadline` seconds in total. requests' own timeout is
+    per socket read, so a server that trickles bytes slowly could otherwise keep us waiting forever."""
+    started = time.monotonic()
+    _mandi['phase'] = 'connecting'
+    with requests.get(url, headers=HTTP_HEADERS, timeout=(5, 15), stream=True) as resp:
+        resp.raise_for_status()
+        chunks, size = [], 0
+        for chunk in resp.iter_content(chunk_size=64 * 1024):
+            chunks.append(chunk)
+            size += len(chunk)
+            _mandi['phase'] = f'downloading {size // 1024} KB'
+            if time.monotonic() - started > deadline:
+                raise TimeoutError(f'download exceeded {deadline}s ({size // 1024} KB received)')
+    _mandi['phase'] = f'parsing {size // 1024} KB'
+    return json.loads(b''.join(chunks))
+
+
 def _download_rows():
     """Raw rows of today's AGMARKNET dataset, via the Mumbai relay or directly (pages in parallel)."""
     if MANDI_RELAY_URL:
-        resp = requests.get(MANDI_RELAY_URL, headers=HTTP_HEADERS, timeout=(5, 50))
-        resp.raise_for_status()
-        return resp.json().get('records', []), 'relay'
+        return _get_json_with_deadline(MANDI_RELAY_URL).get('records', []), 'relay'
     first = _mandi_page(0)
     rows = list(first.get('records', []))
     total = int(first.get('total') or len(rows))
@@ -365,6 +385,7 @@ def fetch_mandi_day():
     """Today's records, cleaned: numeric prices, trimmed names, implausible prices dropped."""
     rows, source = _download_rows()
     _mandi['source'] = source
+    _mandi['phase'] = f'cleaning {len(rows)} rows'
     out = []
     for r in rows:
         rec = {k: r.get(k) for k in MANDI_FIELDS}
@@ -398,9 +419,10 @@ def _refresh_mandi(done):
         app.logger.info('mandi prices loaded: %d records via %s in %.1fs',
                         len(fresh), _mandi['source'], time.monotonic() - started)
     except Exception as exc:
-        app.logger.warning('mandi download failed (%s); retrying in %ss', _mandi_error(exc), MANDI_RETRY_AFTER)
+        err = _mandi_error(exc) + (f' ({exc})' if isinstance(exc, TimeoutError) else '') + f" during {_mandi.get('phase')}"
+        app.logger.warning('mandi download failed (%s); retrying in %ss', err, MANDI_RETRY_AFTER)
         with _mandi_lock:
-            _mandi.update(retry_at=time.monotonic() + MANDI_RETRY_AFTER, last_error=_mandi_error(exc))
+            _mandi.update(retry_at=time.monotonic() + MANDI_RETRY_AFTER, last_error=err)
     finally:
         with _mandi_lock:
             if _mandi['done'] is done:  # a newer attempt may have replaced a hung one
@@ -531,7 +553,8 @@ def healthz():
                   'age_min': round((time.monotonic() - _mandi['at']) / 60) if _mandi['records'] else None,
                   'attempts': _mandi['attempts'], 'last_error': _mandi['last_error'],
                   'last_seconds': _mandi['last_seconds'],
-                  'running_s': round(time.monotonic() - _mandi['started']) if _mandi['loading'] else None},
+                  'running_s': round(time.monotonic() - _mandi['started']) if _mandi['loading'] else None,
+                  'phase': _mandi.get('phase') if _mandi['loading'] else None},
         'llm': {'provider': 'groq' if GROQ_API_KEYS else 'gemini' if GEMINI_API_KEY else None,
                 'model': GROQ_MODEL if GROQ_API_KEYS else GEMINI_MODEL,
                 'keys': len(GROQ_API_KEYS) if GROQ_API_KEYS else int(bool(GEMINI_API_KEY))},
