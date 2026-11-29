@@ -14,7 +14,7 @@ in any of 13 Indian languages.
 ![Python](https://img.shields.io/badge/Python-3.11-3776AB?logo=python&logoColor=white)
 ![Flask](https://img.shields.io/badge/Flask-3.1-000000?logo=flask)
 ![PyTorch](https://img.shields.io/badge/PyTorch-MobileNetV2-EE4C2C?logo=pytorch&logoColor=white)
-![Gemini](https://img.shields.io/badge/Google-Gemini-4285F4?logo=google&logoColor=white)
+![Groq](https://img.shields.io/badge/LLM-Groq-F55036)
 
 [Screenshots](#screenshots) · [Deploy for free](DEPLOY.md) · [Report a bug](https://github.com/Ankit-Basu/KrishiVaaniAI/issues)
 
@@ -34,7 +34,7 @@ Most advisory apps are English-first, heavy on data, or ignore local context.
 | | Feature | How |
 |---|---|---|
 | 🍃 | **Leaf check** — snap a leaf, get the disease and what to do | MobileNetV2 fine-tuned on PlantVillage, ~50 ms per photo on CPU; shows the top 3 guesses and warns when it isn't sure |
-| 💬 | **Ask anything** — by typing or speaking, with follow-up questions | Google Gemini, with your local weather, mandi prices and the last few turns as context |
+| 💬 | **Ask anything** — by typing or speaking, with follow-up questions | LLM on Groq (`gpt-oss-120b`, ~2 s replies), with your local weather, mandi prices and the last few turns as context |
 | 🗣️ | **Hear the answer** | Browser speech, with a gTTS fallback on the server |
 | 🌦️ | **Weather near you** — plus a spray/irrigation tip | OpenWeatherMap + browser geolocation |
 | 💰 | **Mandi prices** — min / max / modal ₹ per quintal | AGMARKNET via data.gov.in, 50+ markets, 70+ crops |
@@ -47,10 +47,10 @@ The UI is a pixel-art interface built with plain HTML/CSS/JS (no build step): pi
 
 - **One deployable.** Flask serves the static site and the API, so one Docker image runs everything (Hugging Face Spaces, free).
 - **Fast and frugal.** CPU-only PyTorch; weather cached 10 min per ~1 km cell, mandi prices 30 min, translated remedies 24 h. This cuts latency and keeps free API quotas intact.
-- **Abuse protection.** Per-IP rate limit on the Gemini-backed endpoints (`RATE_LIMIT_PER_MIN`), input length caps, a 16 MB upload limit, language codes validated against an allow-list.
+- **Abuse protection.** Several Groq keys used in rotation, skipping any key that is rate-limited or rejected; per-IP rate limit on the LLM-backed endpoints (`RATE_LIMIT_PER_MIN`), input length caps, a 16 MB upload limit, language codes validated against an allow-list.
 - **Safe by default.** The static route can't serve `.env` or source files. Errors never echo upstream exceptions (they can contain API keys), and `/healthz` reports only *whether* keys are set.
 - **Honest ML.** Below 60% confidence the UI says "Not sure", explains why and shows the alternatives instead of guessing.
-- **Tested.** 22 pytest tests with all external APIs mocked; GitHub Actions runs them, then builds the Docker image and checks `/healthz`.
+- **Tested.** 26 pytest tests with all external APIs mocked; GitHub Actions runs them, then builds the Docker image and checks `/healthz`.
 
 ## Screenshots
 
@@ -70,7 +70,7 @@ The UI is a pixel-art interface built with plain HTML/CSS/JS (no build step): pi
 flowchart LR
     U[Farmer's phone<br/>web/ — HTML, CSS, JS] -->|/api/*| F[Flask app.py]
     F --> M[MobileNetV2<br/>model/*.pth]
-    F --> G[Google Gemini<br/>chat + translation]
+    F --> G[Groq LLM<br/>chat + translation]
     F --> W[OpenWeatherMap]
     F --> A[AGMARKNET<br/>data.gov.in]
     F --> T[gTTS]
@@ -142,10 +142,11 @@ python -m pytest -q
 
 | Name | Required | Purpose |
 |---|---|---|
-| `GEMINI_API_KEY` | yes | Chat answers and translated remedies |
+| `GROQ_API_KEYS` | yes | Chat answers and translated remedies. Comma-separated; used in rotation |
 | `OPENWEATHER_API_KEY` | yes | Weather card and chat context |
 | `MANDI_API_KEY` | yes | Mandi prices (data.gov.in) |
-| `GEMINI_MODEL` | no | Defaults to `gemini-2.5-flash` |
+| `GROQ_MODEL` | no | Defaults to `openai/gpt-oss-120b` |
+| `GEMINI_API_KEY` / `GEMINI_MODEL` | no | Use Gemini instead; only when `GROQ_API_KEYS` is empty |
 | `PORT` | no | Defaults to `5000` |
 | `FLASK_DEBUG` | no | Set to `1` for auto-reload while developing |
 | `RATE_LIMIT_PER_MIN` | no | Requests per minute per IP for analyze/chat/tts. Defaults to `30`; `0` turns it off |
@@ -226,7 +227,7 @@ Run `python -m pytest -q` (and `python scripts/smoke_test.py` against your local
 
 - Built by **Ankan Basu** and **Ankit Basu**, Lovely Professional University
 - Dataset: [PlantVillage](https://www.kaggle.com/datasets/emmarex/plantdisease)
-- Data: OpenWeatherMap, AGMARKNET (data.gov.in), Google Gemini
+- Data and AI: OpenWeatherMap, AGMARKNET (data.gov.in), Groq
 
 ## License
 

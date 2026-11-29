@@ -2,7 +2,7 @@
 
 Serves the static site in web/ and these JSON endpoints:
   POST /api/analyze  leaf photo -> disease class, confidence, top-3, remedy
-  POST /api/chat     farmer question (+ recent turns) -> Gemini answer, grounded in weather + mandi prices
+  POST /api/chat     farmer question (+ recent turns) -> LLM answer (Groq, or Gemini), grounded in weather + mandi prices
   GET  /api/weather  current weather by lat/lon or city (cached 10 min)
   GET  /api/mandi    AGMARKNET prices for a market + commodity (cached 30 min)
   POST /api/tts      text -> base64 MP3 (gTTS), used when the browser has no voice
@@ -10,9 +10,11 @@ Serves the static site in web/ and these JSON endpoints:
 """
 import base64
 import io
+import itertools
 import json
 import mimetypes
 import os
+import re
 import threading
 import time
 from collections import defaultdict, deque
@@ -34,6 +36,10 @@ MODEL_DIR = os.path.join(BASE_DIR, 'model')
 load_dotenv(os.path.join(BASE_DIR, '.env'))
 mimetypes.add_type('application/manifest+json', '.webmanifest')
 
+# LLM: Groq is used when GROQ_API_KEYS is set (comma-separated keys, used in rotation); Gemini otherwise.
+GROQ_API_KEYS = [k.strip() for k in os.getenv('GROQ_API_KEYS', os.getenv('GROQ_API_KEY', '')).split(',') if k.strip()]
+GROQ_MODEL = os.getenv('GROQ_MODEL', 'openai/gpt-oss-120b')
+GROQ_URL = 'https://api.groq.com/openai/v1/chat/completions'
 GEMINI_API_KEY = os.getenv('GEMINI_API_KEY')
 GEMINI_MODEL = os.getenv('GEMINI_MODEL', 'gemini-2.5-flash')
 OPENWEATHER_API_KEY = os.getenv('OPENWEATHER_API_KEY')
@@ -173,15 +179,68 @@ def clean_lang(value):
 # ---------------------------------------------------------------------------
 # External services
 # ---------------------------------------------------------------------------
-def gemini(prompt, timeout=30, **generation_config):
+_groq_turn = itertools.count()
+RETRY_NEXT_KEY = {401, 403, 429}  # bad/over-limit key -> try the next one
+
+
+def groq(prompt, timeout=30, temperature=0.4, max_tokens=1024):
+    """Call Groq, starting from the next key in rotation and falling through to the
+    other keys if one is rate-limited, rejected or the server errors. Raises if all fail."""
+    n = len(GROQ_API_KEYS)
+    start = next(_groq_turn)
+    payload = {
+        'model': GROQ_MODEL,
+        'messages': [{'role': 'user', 'content': prompt}],
+        'temperature': temperature,
+        'max_completion_tokens': max_tokens,
+    }
+    if GROQ_MODEL.startswith('openai/gpt-oss'):
+        payload['reasoning_effort'] = 'low'  # quicker answers; plenty for farm advice
+    last_status = None
+    for i in range(n):
+        key = GROQ_API_KEYS[(start + i) % n]
+        try:
+            resp = requests.post(GROQ_URL, headers={'Authorization': f'Bearer {key}'}, json=payload, timeout=timeout)
+        except requests.RequestException:
+            last_status = 'network'
+            continue
+        if resp.status_code in RETRY_NEXT_KEY or resp.status_code >= 500:
+            last_status = resp.status_code
+            app.logger.warning('Groq key %d/%d returned HTTP %s, trying next', (start + i) % n + 1, n, resp.status_code)
+            continue
+        resp.raise_for_status()
+        return resp.json()['choices'][0]['message']['content'].strip()
+    raise RuntimeError(f'All {n} Groq keys failed (last: {last_status})')
+
+
+def gemini(prompt, timeout=30, temperature=0.4, max_tokens=1024):
     """Call Gemini and return the text reply (raises on failure)."""
     url = f'https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent'
-    payload = {'contents': [{'parts': [{'text': prompt}]}]}
-    if generation_config:
-        payload['generationConfig'] = generation_config
+    payload = {'contents': [{'parts': [{'text': prompt}]}],
+               'generationConfig': {'temperature': temperature, 'maxOutputTokens': max_tokens}}
     resp = requests.post(url, params={'key': GEMINI_API_KEY}, json=payload, timeout=timeout)
     resp.raise_for_status()
     return resp.json()['candidates'][0]['content']['parts'][0]['text'].strip()
+
+
+def plain_text(text):
+    """The chat UI shows plain text; strip the Markdown some models add anyway."""
+    text = re.sub(r'\*\*(.+?)\*\*|__(.+?)__', lambda m: m.group(1) or m.group(2), text)
+    text = re.sub(r'^#{1,6}\s*', '', text, flags=re.M)               # headings
+    text = re.sub(r'^(\s*)[*\-+]\s+', r'\1• ', text, flags=re.M)     # bullets
+    text = re.sub(r'(?<![\w*])\*(?!\s)([^*\n]+?)\*(?![\w*])', r'\1', text)  # *italic*
+    text = re.sub(r'`([^`]+)`', r'\1', text)
+    text = re.sub(r'[ \t]+\n', '\n', text)
+    return re.sub(r'\n{3,}', '\n\n', text).strip()
+
+
+def llm(prompt, **kwargs):
+    """Ask the configured model (Groq if keys are set, else Gemini). Raises on failure."""
+    if GROQ_API_KEYS:
+        return groq(prompt, **kwargs)
+    if GEMINI_API_KEY:
+        return gemini(prompt, **kwargs)
+    raise RuntimeError('No LLM API key configured')
 
 
 def translate_text(text, target_lang):
@@ -192,7 +251,7 @@ def translate_text(text, target_lang):
     if cached:
         return cached
     try:
-        out = gemini(
+        out = llm(
             f'Translate the following agricultural advice into the language with ISO code "{target_lang}". '
             f'Keep scientific names and pesticide ingredient names untranslated. Reply with the translation only.\n\n{text}',
             timeout=15,
@@ -205,11 +264,11 @@ def translate_text(text, target_lang):
 
 def generate_remedy(disease_name, lang='en'):
     try:
-        return gemini(
+        return llm(
             'You are an expert plant pathologist. In one or two sentences, give a practical field-level remedy '
             'for this crop disease that an Indian farmer can follow. Plain text, no bullet points or asterisks.\n'
             f'Language: {lang}\nDisease: {disease_name}',
-            timeout=15, temperature=0.6, maxOutputTokens=200,
+            timeout=15, temperature=0.6, max_tokens=600,
         )
     except Exception:
         return 'Consult your local Krishi Vigyan Kendra for specific treatment options.'
@@ -299,10 +358,13 @@ def healthz():
         'ok': True,
         'model': {'arch': 'mobilenet_v2', 'classes': len(idx_to_class)},
         'configured': {  # booleans only, never the keys
-            'gemini': bool(GEMINI_API_KEY),
+            'llm': bool(GROQ_API_KEYS or GEMINI_API_KEY),
             'openweather': bool(OPENWEATHER_API_KEY),
             'mandi': bool(MANDI_API_KEY),
         },
+        'llm': {'provider': 'groq' if GROQ_API_KEYS else 'gemini' if GEMINI_API_KEY else None,
+                'model': GROQ_MODEL if GROQ_API_KEYS else GEMINI_MODEL,
+                'keys': len(GROQ_API_KEYS) if GROQ_API_KEYS else int(bool(GEMINI_API_KEY))},
     })
 
 
@@ -409,8 +471,9 @@ PreferredLanguage: {lang}
 {query}
 
 ### Guidelines
-- Reply in the preferred language, in plain text with no Markdown or asterisks.
-- Keep it concise and actionable.
+- Reply in the preferred language, in plain text: no Markdown, no asterisks, no headings, no tables.
+- Keep it short and practical: at most about 120 words, or up to 5 short numbered steps.
+- Give doses per litre or per acre where relevant, and mention safety (gloves, waiting period) for chemicals.
 
 ### YourResponse
 """
@@ -444,10 +507,10 @@ def chat():
         lang=clean_lang(data.get('lang', 'en')), history=format_history(data.get('history')), query=query,
     )
     try:
-        return jsonify({'reply': gemini(prompt)})
+        return jsonify({'reply': plain_text(llm(prompt))})
     except Exception:
-        # Don't echo the exception: request errors include the URL with the API key.
-        app.logger.exception('gemini chat failed')
+        # Don't echo the exception: request errors can include API keys.
+        app.logger.exception('llm chat failed')
         return jsonify({'reply': 'Sorry, the assistant is unavailable right now. Please try again.'})
 
 

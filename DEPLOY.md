@@ -8,18 +8,18 @@ are too small. **Hugging Face Spaces** gives you a free 2 vCPU / 16 GB RAM conta
 
 | Key | Where | Used for |
 |---|---|---|
-| `GEMINI_API_KEY` | https://aistudio.google.com/apikey | Chat answers and translated remedies |
+| `GROQ_API_KEYS` | https://console.groq.com/keys (one or more keys, comma-separated, no spaces needed) | Chat answers and translated remedies |
 | `OPENWEATHER_API_KEY` | https://home.openweathermap.org/api_keys (free "Current weather" plan) | Weather card |
 | `MANDI_API_KEY` | https://data.gov.in → sign up → *My Account* → API key | Mandi prices (AGMARKNET) |
 
-Optional: `GEMINI_MODEL` (default `gemini-2.5-flash`) if Google renames/retires the model.
+Optional: `GROQ_MODEL` (default `openai/gpt-oss-120b`) if Groq retires the model. You can use `GEMINI_API_KEY` instead of Groq; it is used only when `GROQ_API_KEYS` is empty.
 
 ## 1. Recommended: Hugging Face Spaces (Docker) — free, always the full app
 
 1. Create an account at https://huggingface.co and click **New → Space**.
 2. Name it (e.g. `krishivaani`), choose **SDK: Docker → Blank**, hardware **CPU basic (free)**, visibility **Public**.
 3. In the new Space, open **Settings → Variables and secrets** and add three **Secrets**:
-   `GEMINI_API_KEY`, `OPENWEATHER_API_KEY`, `MANDI_API_KEY`.
+   `GROQ_API_KEYS`, `OPENWEATHER_API_KEY`, `MANDI_API_KEY`.
 4. Upload the code. Easiest is the web UI: **Files → Add file → Upload files**, and drag in:
    `Dockerfile`, `app.py`, `requirements.txt`, and the whole `model/` and `web/` folders.
    Do **not** upload the project `README.md` — the Space's own README holds its config.
@@ -86,4 +86,4 @@ python scripts/smoke_test.py https://<user>-krishivaani.hf.space path/to/leaf.jp
   plain background) give the most confident results; anything else shows the "Not sure" warning, by design.
 - Try one question in Hindi (or another language) and tap **Listen** to show voice output.
 - On Android Chrome, use **Install app** to show it running as an installed app.
-- `RATE_LIMIT_PER_MIN` (default 30 per IP per endpoint) protects your free Gemini quota if the link is shared.
+- `RATE_LIMIT_PER_MIN` (default 30 per IP per endpoint) protects your free Groq quota if the link is shared.

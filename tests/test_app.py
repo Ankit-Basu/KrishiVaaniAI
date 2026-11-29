@@ -1,4 +1,4 @@
-"""Backend tests. External services (Gemini, OpenWeatherMap, AGMARKNET) are mocked,
+"""Backend tests. External services (Groq/Gemini, OpenWeatherMap, AGMARKNET) are mocked,
 so these run offline and need no API keys. Run with:  python -m pytest -q"""
 import io
 import os
@@ -66,7 +66,7 @@ def test_healthz_reports_model_and_key_booleans(client):
     data = client.get('/healthz').get_json()
     assert data['ok'] is True
     assert data['model']['classes'] == 15
-    assert set(data['configured']) == {'gemini', 'openweather', 'mandi'}
+    assert set(data['configured']) == {'llm', 'openweather', 'mandi'}
     assert all(isinstance(v, bool) for v in data['configured'].values())
 
 
@@ -84,7 +84,7 @@ def test_private_files_are_never_served(client, path):
     res = client.get(path)
     # Unknown paths fall back to the SPA page, never the file itself
     assert b'<!DOCTYPE html>' in res.data
-    assert b'GEMINI_API_KEY' not in res.data and b'import torch' not in res.data
+    assert b'_API_KEY' not in res.data and b'import torch' not in res.data
 
 
 def test_path_traversal_blocked(client):
@@ -123,7 +123,7 @@ def test_analyze_returns_top3_and_remedy(client):
 
 def test_remedy_translation_is_cached(client, monkeypatch):
     calls = []
-    monkeypatch.setattr(server, 'gemini', lambda prompt, **kw: calls.append(prompt) or 'अनुवादित उपाय')
+    monkeypatch.setattr(server, 'llm', lambda prompt, **kw: calls.append(prompt) or 'अनुवादित उपाय')
     for _ in range(2):
         data = client.post('/api/analyze', data={'image': (leaf_jpeg(), 'leaf.jpg'), 'lang': 'hi'}).get_json()
         assert data['remedy'] == 'अनुवादित उपाय' and data['lang'] == 'hi'
@@ -142,7 +142,7 @@ def test_chat_requires_query(client):
 def test_chat_sends_history_and_sanitises_lang(client, monkeypatch):
     seen = {}
     monkeypatch.setattr(server, 'get_weather', lambda *a, **k: {'weather': 'Clear, 30°C in Pune.'})
-    monkeypatch.setattr(server, 'gemini', lambda prompt, **kw: seen.setdefault('prompt', prompt) and 'Spray at dawn.')
+    monkeypatch.setattr(server, 'llm', lambda prompt, **kw: seen.setdefault('prompt', prompt) and 'Spray at dawn.')
     res = client.post('/api/chat', json={
         'query': 'And for potatoes?', 'lang': 'xx<script>',
         'history': [{'role': 'user', 'text': 'When should I spray tomatoes?'}, {'role': 'bot', 'text': 'Early morning.'}],
@@ -157,7 +157,7 @@ def test_chat_sends_history_and_sanitises_lang(client, monkeypatch):
 def test_chat_failure_does_not_leak_details(client, monkeypatch):
     def boom(*a, **k):
         raise RuntimeError('https://generativelanguage.googleapis.com/...?key=SECRET')
-    monkeypatch.setattr(server, 'gemini', boom)
+    monkeypatch.setattr(server, 'llm', boom)
     monkeypatch.setattr(server, 'get_weather', boom)
     reply = client.post('/api/chat', json={'query': 'hello'}).get_json()['reply']
     assert 'SECRET' not in reply and 'unavailable' in reply
@@ -196,6 +196,50 @@ def test_mandi_failure_is_not_cached(client, monkeypatch):
     assert len(client.get('/api/mandi').get_json()['records']) == 1
 
 
+def test_chat_reply_markdown_is_stripped(client, monkeypatch):
+    md = '## Steps\n1. **Inspect** the plant  \n- Spray *neem oil* `3 ml/L`\n\n\n\nDone'
+    monkeypatch.setattr(server, 'llm', lambda *a, **k: md)
+    monkeypatch.setattr(server, 'get_weather', lambda *a, **k: {'weather': 'x'})
+    reply = client.post('/api/chat', json={'query': 'hi'}).get_json()['reply']
+    assert reply == 'Steps\n1. Inspect the plant\n• Spray neem oil 3 ml/L\n\nDone'
+
+
+# ---------------------------------------------------------------- Groq key rotation
+def groq_ok(text='hello'):
+    return FakeResponse({'choices': [{'message': {'content': f' {text} '}}]})
+
+
+def test_groq_rotates_keys_across_calls(monkeypatch):
+    used = []
+    monkeypatch.setattr(server, 'GROQ_API_KEYS', ['k1', 'k2', 'k3'])
+    monkeypatch.setattr(server, '_groq_turn', __import__('itertools').count())
+    monkeypatch.setattr(server.requests, 'post',
+                        lambda url, headers, **k: used.append(headers['Authorization']) or groq_ok())
+    assert [server.llm('hi') for _ in range(4)] == ['hello'] * 4
+    assert used == ['Bearer k1', 'Bearer k2', 'Bearer k3', 'Bearer k1']
+
+
+def test_groq_falls_through_to_next_key_on_429(monkeypatch):
+    used = []
+    monkeypatch.setattr(server, 'GROQ_API_KEYS', ['k1', 'k2', 'k3'])
+    monkeypatch.setattr(server, '_groq_turn', __import__('itertools').count())
+
+    def post(url, headers, **k):
+        used.append(headers['Authorization'])
+        return FakeResponse({}, status=429) if headers['Authorization'] != 'Bearer k3' else groq_ok('from k3')
+    monkeypatch.setattr(server.requests, 'post', post)
+    assert server.llm('hi') == 'from k3'
+    assert used == ['Bearer k1', 'Bearer k2', 'Bearer k3']
+
+
+def test_groq_all_keys_limited_gives_polite_chat_reply(client, monkeypatch):
+    monkeypatch.setattr(server, 'GROQ_API_KEYS', ['k1', 'k2'])
+    monkeypatch.setattr(server, 'get_weather', lambda *a, **k: {'weather': 'x'})
+    monkeypatch.setattr(server.requests, 'post', lambda *a, **k: FakeResponse({}, status=429))
+    reply = client.post('/api/chat', json={'query': 'hi'}).get_json()['reply']
+    assert 'unavailable' in reply and 'k1' not in reply
+
+
 # ---------------------------------------------------------------- tts + rate limit
 def test_tts_requires_text(client):
     assert client.post('/api/tts', json={}).status_code == 400
@@ -203,7 +247,7 @@ def test_tts_requires_text(client):
 
 def test_rate_limit_returns_429(client, monkeypatch):
     monkeypatch.setattr(server, 'RATE_LIMIT_PER_MIN', 2)
-    monkeypatch.setattr(server, 'gemini', lambda *a, **k: 'ok')
+    monkeypatch.setattr(server, 'llm', lambda *a, **k: 'ok')
     monkeypatch.setattr(server, 'get_weather', lambda *a, **k: {'weather': 'x'})
     codes = [client.post('/api/chat', json={'query': 'hi'}).status_code for _ in range(3)]
     assert codes == [200, 200, 429]
