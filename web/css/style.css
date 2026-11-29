@@ -339,6 +339,15 @@ html:not([lang="en"]) { --tiny: "Mukta", "Noto Sans", sans-serif; }
 .range { display: block; height: 6px; margin-top: 6px; background: var(--paper-2); position: relative; }
 .range b { position: absolute; top: -2px; width: 6px; height: 10px; background: var(--leaf); }
 .note { color: var(--muted); font-size: .95rem; margin: 0; }
+.mandi__summary {
+  display: flex; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin: 0 0 12px;
+  font-family: var(--tiny); font-size: .66rem; text-transform: uppercase; color: var(--muted);
+}
+.prices tr.is-best td { background: var(--grass-tint); }
+.best {
+  display: inline-block; font-family: var(--tiny); font-size: .56rem; text-transform: uppercase; vertical-align: middle;
+  background: var(--leaf); color: #fff; padding: 1px 6px; margin-left: 4px; box-shadow: var(--frame-2);
+}
 .note--err { color: var(--chili); }
 
 /* pixel loading blocks */

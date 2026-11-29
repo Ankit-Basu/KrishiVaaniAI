@@ -1,8 +1,8 @@
 // KrishiVaani service worker: makes the app installable and lets the page open offline.
-// Pages: network first (fresh deploys win), cached copy when offline.
-// Static assets: cache first, refreshed in the background.
+// Pages, JS and CSS: network first (fresh deploys win), cached copy when offline.
+// Images and fonts: cache first, refreshed in the background.
 // /api/* is never cached; answers always come from the server.
-const CACHE = 'kv-v2';
+const CACHE = 'kv-v3';
 const SHELL = [
   '/', '/css/style.css', '/main.js', '/manifest.webmanifest',
   '/images/hero.jpg', '/images/favicon.svg', '/images/icon-192.png',
@@ -25,14 +25,17 @@ self.addEventListener('fetch', (e) => {
   const url = new URL(req.url);
   if (req.method !== 'GET' || url.pathname.startsWith('/api/')) return;
 
-  if (req.mode === 'navigate') {
+  // Pages, scripts and styles: network first so a new deploy shows up at once; cache when offline
+  const isCode = url.origin === location.origin && /\.(js|css|webmanifest)$/.test(url.pathname);
+  if (req.mode === 'navigate' || isCode) {
+    const key = req.mode === 'navigate' ? '/' : req;
     e.respondWith(
       fetch(req)
         .then((res) => {
-          if (res.ok) { const copy = res.clone(); caches.open(CACHE).then((c) => c.put('/', copy)); }
+          if (res.ok) { const copy = res.clone(); caches.open(CACHE).then((c) => c.put(key, copy)); }
           return res;
         })
-        .catch(() => caches.match('/')),
+        .catch(() => caches.match(key)),
     );
     return;
   }

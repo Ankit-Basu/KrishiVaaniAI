@@ -9,15 +9,18 @@ Serves the static site in web/ and these JSON endpoints:
   GET  /healthz      liveness + which API keys are configured
 """
 import base64
+import difflib
 import io
 import itertools
 import json
 import mimetypes
 import os
 import re
+import sys
 import threading
 import time
-from collections import defaultdict, deque
+from collections import Counter, defaultdict, deque
+from concurrent.futures import ThreadPoolExecutor
 from functools import wraps
 
 import requests
@@ -50,6 +53,7 @@ LOW_CONFIDENCE = 0.6  # below this the UI warns that the photo may not be a supp
 SUPPORTED_LANGS = {'en', 'hi', 'bn', 'ta', 'te', 'mr', 'gu', 'kn', 'ml', 'pa', 'ur', 'or', 'as'}
 
 OPENWEATHER_URL = 'https://api.openweathermap.org/data/2.5/weather'
+OPENWEATHER_GEO_URL = 'https://api.openweathermap.org/geo/1.0/reverse'
 MANDI_URL = 'https://api.data.gov.in/resource/9ef84268-d588-465a-a308-a864a43d0070'
 
 
@@ -140,7 +144,6 @@ class TTLCache:
 
 
 weather_cache = TTLCache(ttl=600)          # 10 min
-mandi_cache = TTLCache(ttl=1800)           # 30 min; AGMARKNET updates daily
 translation_cache = TTLCache(ttl=86400)    # remedy texts are fixed
 
 _hits = defaultdict(deque)
@@ -301,30 +304,147 @@ def get_weather(lat=None, lon=None, city=None):
         'humidity': data['main'].get('humidity'),
         'wind_kmh': round(wind_ms * 3.6, 1) if wind_ms is not None else None,
         'icon': data['weather'][0].get('icon'),
+        'state': reverse_state(params.get('lat'), params.get('lon')),
     }
     weather_cache.set(key, result)
     return result
 
 
-MANDI_FIELDS = ('commodity', 'variety', 'market', 'district', 'state', 'arrival_date',
+def reverse_state(lat, lon):
+    """Indian state for a lat/lon via OpenWeather reverse geocoding (used to pick the mandi state)."""
+    if lat is None or lon is None:
+        return None
+    try:
+        resp = requests.get(OPENWEATHER_GEO_URL, params={'lat': lat, 'lon': lon, 'limit': 1, 'appid': OPENWEATHER_API_KEY},
+                            timeout=8)
+        resp.raise_for_status()
+        places = resp.json()
+        return (places[0].get('state') if places else None) or None
+    except Exception:
+        return None
+
+
+# ---------------------------------------------------------------------------
+# Mandi prices: AGMARKNET publishes one dataset of the day's prices (~5-10k rows).
+# Fetch it all once an hour and filter locally, so the UI can offer only the
+# states and crops that actually have prices today.
+# ---------------------------------------------------------------------------
+MANDI_FIELDS = ('state', 'district', 'market', 'commodity', 'variety', 'arrival_date',
                 'min_price', 'max_price', 'modal_price')
+MANDI_TTL = 3600
+MANDI_PAGE = 1000
+MIN_PLAUSIBLE_PRICE = 100  # ₹ per quintal
+# data.gov.in stalls requests that use the default python-requests User-Agent
+HTTP_HEADERS = {'User-Agent': 'KrishiVaani/1.0 (+https://github.com/Ankit-Basu/KrishiVaaniAI)',
+                'Accept': 'application/json'}
+_mandi = {'at': 0.0, 'records': []}
+_mandi_lock = threading.Lock()
 
 
-def get_mandi(market, commodity):
-    """Return slimmed AGMARKNET records (cached 30 min). Raises on failure."""
-    key = (market, commodity)
-    cached = mandi_cache.get(key)
-    if cached is not None:
-        return cached
-    params = {
-        'api-key': MANDI_API_KEY, 'format': 'json', 'limit': 5,
-        'filters[market]': market, 'filters[commodity]': commodity,
-    }
-    resp = requests.get(MANDI_URL, params=params, timeout=15)
+def _to_int(v):
+    try:
+        return int(float(v))
+    except (TypeError, ValueError):
+        return None
+
+
+def _mandi_page(offset):
+    params = {'api-key': MANDI_API_KEY, 'format': 'json', 'limit': MANDI_PAGE, 'offset': offset}
+    resp = requests.get(MANDI_URL, params=params, headers=HTTP_HEADERS, timeout=30)
     resp.raise_for_status()
-    records = [{k: rec.get(k) for k in MANDI_FIELDS} for rec in resp.json().get('records', [])]
-    mandi_cache.set(key, records)
-    return records
+    return resp.json()
+
+
+def fetch_mandi_day():
+    """Download every record of today's AGMARKNET dataset (pages fetched in parallel)."""
+    first = _mandi_page(0)
+    rows = list(first.get('records', []))
+    total = int(first.get('total') or len(rows))
+    offsets = range(MANDI_PAGE, min(total, 30 * MANDI_PAGE), MANDI_PAGE)
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        for page in pool.map(_mandi_page, offsets):
+            rows.extend(page.get('records', []))
+    out = []
+    for r in rows:
+        rec = {k: r.get(k) for k in MANDI_FIELDS}
+        for k in ('min_price', 'max_price', 'modal_price'):
+            rec[k] = _to_int(rec[k])
+        # Below ₹100/quintal is a data-entry slip or a per-bunch price (leafy greens): skip it
+        if rec['state'] and rec['commodity'] and (rec['modal_price'] or 0) >= MIN_PLAUSIBLE_PRICE:
+            for k in ('state', 'district', 'market', 'commodity', 'variety'):
+                rec[k] = (rec[k] or '').strip()
+            out.append(rec)
+    return out
+
+
+def mandi_records():
+    """Today's records, refreshed hourly; serves the last good copy if a refresh fails."""
+    with _mandi_lock:
+        if _mandi['records'] and time.monotonic() - _mandi['at'] < MANDI_TTL:
+            return _mandi['records']
+        try:
+            fresh = fetch_mandi_day()
+        except Exception:
+            if _mandi['records']:
+                app.logger.exception('mandi refresh failed; serving the previous copy')
+                return _mandi['records']
+            raise
+        if fresh:
+            _mandi.update(at=time.monotonic(), records=fresh)
+        return fresh or _mandi['records']
+
+
+def _norm(s):
+    return re.sub(r'[^a-z]', '', (s or '').lower())
+
+
+STATE_ALIASES = {'kerala': 'keralam', 'chhattisgarh': 'chattisgarh', 'delhi': 'nctofdelhi',
+                 'orissa': 'odisha', 'pondicherry': 'puducherry', 'jammuandkashmir': 'jammuandkashmir'}
+
+
+def match_state(wanted, states):
+    """Map a user/geocoder state name (e.g. 'Kerala', 'Delhi') to the dataset's spelling."""
+    if not wanted:
+        return None
+    w = _norm(wanted)
+    w = STATE_ALIASES.get(w, w)
+    by_norm = {_norm(s): s for s in states}
+    if w in by_norm:
+        return by_norm[w]
+    close = difflib.get_close_matches(w, by_norm, n=1, cutoff=0.8)
+    return by_norm[close[0]] if close else None
+
+
+def mandi_view(state=None, commodity=None, limit=12):
+    """Prices for one crop in one state, best price first, plus what else is available today."""
+    records = mandi_records()
+    states = sorted({r['state'] for r in records})
+    chosen_state = match_state(state, states) or match_state('Uttar Pradesh', states) or (states[0] if states else None)
+    in_state = [r for r in records if r['state'] == chosen_state]
+    crops = [c for c, _ in Counter(r['commodity'] for r in in_state).most_common()]
+    chosen_crop = next((c for c in crops if _norm(c) == _norm(commodity)), None)
+    if not chosen_crop and commodity:  # e.g. "Paddy" -> "Paddy(Common)"
+        chosen_crop = next((c for c in crops if _norm(c).startswith(_norm(commodity))), None)
+    chosen_crop = chosen_crop or (crops[0] if crops else None)
+    rows = sorted((r for r in in_state if r['commodity'] == chosen_crop), key=lambda r: -r['modal_price'])
+    modal = [r['modal_price'] for r in rows]
+    return {
+        'state': chosen_state,
+        'commodity': chosen_crop,
+        'requested_state_found': bool(state) and match_state(state, states) is not None,
+        # False when the farmer asked for a crop that has no prices in this state today
+        'requested_commodity_found': not commodity or (chosen_crop is not None and
+                                                       _norm(chosen_crop).startswith(_norm(commodity))),
+        'states': states,
+        'commodities': crops,
+        'records': rows[:limit],
+        'summary': {
+            'markets': len(rows),
+            'avg_modal': round(sum(modal) / len(modal)) if modal else None,
+            'best': rows[0]['market'] if rows else None,
+            'date': rows[0]['arrival_date'] if rows else None,
+        },
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -335,7 +455,8 @@ CORS(app)
 app.config['MAX_CONTENT_LENGTH'] = 16 * 1024 * 1024  # 16 MB uploads
 app.config['SEND_FILE_MAX_AGE_DEFAULT'] = 3600
 
-NO_CACHE_FILES = {'index.html', 'sw.js', 'manifest.webmanifest'}
+# Revalidated on every load (cheap 304s via ETag) so a new deploy is picked up immediately
+NO_CACHE_FILES = {'index.html', 'sw.js', 'manifest.webmanifest', 'main.js', 'css/style.css'}
 
 
 @app.after_request
@@ -422,20 +543,25 @@ def weather():  # cached, so not rate limited
 
 @app.route('/api/mandi', methods=['GET'])
 def mandi():
-    market = request.args.get('market', 'DELHI').strip().upper()[:60]
-    commodity = request.args.get('commodity', 'Wheat').strip().capitalize()[:60]
+    """?state=Punjab&commodity=Wheat (both optional). Returns today's prices for that crop
+    in that state, best price first, plus the states/crops that have data today."""
+    state = request.args.get('state', '').strip()[:60]
+    commodity = request.args.get('commodity', '').strip()[:60]
     try:
-        records = get_mandi(market, commodity)
+        view = mandi_view(state, commodity)
     except Exception:
         app.logger.exception('mandi lookup failed')
-        return jsonify({'prices': 'Mandi prices unavailable right now.', 'records': []})
-    if not records:
-        return jsonify({'prices': 'No mandi price data found.', 'records': []})
-    text = '\n'.join(
-        f"{r['commodity']} in {r['market']} ({r['state']}): {r['modal_price']} ₹/quintal on {r['arrival_date']}"
-        for r in records
-    )
-    return jsonify({'prices': text, 'records': records})
+        return jsonify({'prices': 'Mandi prices unavailable right now.', 'records': [], 'states': [], 'commodities': []})
+    rows, s = view['records'], view['summary']
+    if rows:
+        view['prices'] = (
+            f"{view['commodity']} in {view['state']} on {s['date']}: average modal price ₹{s['avg_modal']}/quintal "
+            f"across {s['markets']} markets. " +
+            '; '.join(f"{r['market']} ₹{r['modal_price']}" for r in rows[:5])
+        )
+    else:
+        view['prices'] = 'No mandi price data found.'
+    return jsonify(view)
 
 
 @app.route('/api/tts', methods=['POST'])
@@ -512,6 +638,18 @@ def chat():
         # Don't echo the exception: request errors can include API keys.
         app.logger.exception('llm chat failed')
         return jsonify({'reply': 'Sorry, the assistant is unavailable right now. Please try again.'})
+
+
+def _warm_mandi():
+    try:
+        mandi_records()
+    except Exception:
+        app.logger.warning('could not pre-load mandi prices; will retry on first request')
+
+
+# Load today's prices in the background at startup so the first visitor doesn't wait
+if MANDI_API_KEY and 'pytest' not in sys.modules:
+    threading.Thread(target=_warm_mandi, daemon=True).start()
 
 
 if __name__ == '__main__':

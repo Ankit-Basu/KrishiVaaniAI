@@ -98,7 +98,7 @@
     <div class="stat-tile"><svg aria-hidden="true"><use href="#i-leaf"/></svg><div><b>15</b><span data-i18n="statDiseases">Leaf conditions</span></div></div>
     <div class="stat-tile"><svg aria-hidden="true"><use href="#i-check"/></svg><div><b>99.4%</b><span data-i18n="statAccuracy">Test accuracy</span></div></div>
     <div class="stat-tile"><svg aria-hidden="true"><use href="#i-chat"/></svg><div><b>13</b><span data-i18n="statLanguages">Languages</span></div></div>
-    <div class="stat-tile"><svg aria-hidden="true"><use href="#i-coin"/></svg><div><b>50+</b><span data-i18n="statMandis">Mandis</span></div></div>
+    <div class="stat-tile"><svg aria-hidden="true"><use href="#i-coin"/></svg><div><b>500+</b><span data-i18n="statMandis">Mandis</span></div></div>
   </section>
 
   <main class="layout" id="main" tabindex="-1">
@@ -196,151 +196,18 @@
           <span class="card__icon"><svg aria-hidden="true"><use href="#i-coin"/></svg></span>
           <div>
             <h2 id="mandi-title" data-i18n="mandiHeading">Mandi prices</h2>
-            <p class="card__hint" data-i18n="mandiHint">Latest AGMARKNET rates, ₹ per quintal</p>
+            <p class="card__hint" data-i18n="mandiHint">Today's AGMARKNET rates, ₹ per quintal</p>
           </div>
         </div>
         <div class="card__body">
           <div class="mandi__controls">
             <div class="field">
-              <label for="marketSelect" data-i18n="marketLabel">Market</label>
-              <select id="marketSelect">
-            <optgroup label="North India">
-              <option value="DELHI">Delhi</option>
-              <option value="LUDHIANA">Ludhiana</option>
-              <option value="AMRITSAR">Amritsar</option>
-              <option value="CHANDIGARH">Chandigarh</option>
-              <option value="KANPUR">Kanpur</option>
-              <option value="LUCKNOW">Lucknow</option>
-              <option value="AGRA">Agra</option>
-              <option value="JAIPUR">Jaipur</option>
-              <option value="VARANASI">Varanasi</option>
-              <option value="ALLAHABAD">Allahabad</option>
-            </optgroup>
-            <optgroup label="West India">
-              <option value="MUMBAI">Mumbai</option>
-              <option value="NAGPUR">Nagpur</option>
-              <option value="PUNE">Pune</option>
-              <option value="AHMEDABAD">Ahmedabad</option>
-              <option value="SURAT">Surat</option>
-              <option value="VADODARA">Vadodara</option>
-              <option value="RAJKOT">Rajkot</option>
-              <option value="NASHIK">Nashik</option>
-              <option value="AURANGABAD">Aurangabad</option>
-            </optgroup>
-            <optgroup label="South India">
-              <option value="BENGALURU">Bengaluru</option>
-              <option value="CHENNAI">Chennai</option>
-              <option value="HYDERABAD">Hyderabad</option>
-              <option value="COIMBATORE">Coimbatore</option>
-              <option value="MADURAI">Madurai</option>
-              <option value="VIJAYAWADA">Vijayawada</option>
-              <option value="VISAKHAPATNAM">Visakhapatnam</option>
-              <option value="THIRUVANANTHAPURAM">Thiruvananthapuram</option>
-              <option value="MYSURU">Mysuru</option>
-              <option value="HUBBALLI">Hubballi</option>
-            </optgroup>
-            <optgroup label="East & North-East India">
-              <option value="KOLKATA">Kolkata</option>
-              <option value="PATNA">Patna</option>
-              <option value="GUWAHATI">Guwahati</option>
-              <option value="RANCHI">Ranchi</option>
-              <option value="BHUBANESWAR">Bhubaneswar</option>
-              <option value="SILIGURI">Siliguri</option>
-              <option value="DURGAPUR">Durgapur</option>
-              <option value="AGARTALA">Agartala</option>
-              <option value="SHILLONG">Shillong</option>
-              <option value="AIZAWL">Aizawl</option>
-            </optgroup>
-            <optgroup label="Central India">
-              <option value="BHOPAL">Bhopal</option>
-              <option value="INDORE">Indore</option>
-              <option value="JABALPUR">Jabalpur</option>
-              <option value="RAIPUR">Raipur</option>
-              <option value="BILASPUR">Bilaspur</option>
-              <option value="GWALIOR">Gwalior</option>
-              <option value="SATNA">Satna</option>
-              <option value="REWA">Rewa</option>
-              <option value="SAGAR">Sagar</option>
-              <option value="UJJAIN">Ujjain</option>
-            </optgroup>
-          </select>
+              <label for="stateSelect" data-i18n="stateLabel">State</label>
+              <select id="stateSelect"><option value="">…</option></select>
             </div>
             <div class="field">
               <label for="commoditySelect" data-i18n="cropLabel">Crop</label>
-              <select id="commoditySelect">
-            <option value="Wheat">Wheat</option>
-            <option value="Rice">Rice</option>
-            <option value="Maize">Maize</option>
-            <option value="Cotton">Cotton</option>
-            <option value="Soyabean">Soyabean</option>
-            <option value="Potato">Potato</option>
-            <option value="Onion">Onion</option>
-            <option value="Tomato">Tomato</option>
-            <option value="Sugarcane">Sugarcane</option>
-            <option value="Groundnut">Groundnut</option>
-            <option value="Mustard">Mustard</option>
-            <option value="Paddy">Paddy</option>
-            <option value="Barley">Barley</option>
-            <option value="Bajra">Bajra</option>
-            <option value="Jowar">Jowar</option>
-            <option value="Chana">Chana</option>
-            <option value="Masur">Masur</option>
-            <option value="Moong">Moong</option>
-            <option value="Urad">Urad</option>
-            <option value="Peas">Peas</option>
-            <option value="Arhar">Arhar</option>
-            <option value="Green Gram">Green Gram</option>
-            <option value="Black Gram">Black Gram</option>
-            <option value="Red Gram">Red Gram</option>
-            <option value="Lentil">Lentil</option>
-            <option value="Gram">Gram</option>
-            <option value="Sesame">Sesame</option>
-            <option value="Sunflower">Sunflower</option>
-            <option value="Linseed">Linseed</option>
-            <option value="Castor">Castor</option>
-            <option value="Rapeseed">Rapeseed</option>
-            <option value="Safflower">Safflower</option>
-            <option value="Sorghum">Sorghum</option>
-            <option value="Millet">Millet</option>
-            <option value="Pearl Millet">Pearl Millet</option>
-            <option value="Finger Millet">Finger Millet</option>
-            <option value="Little Millet">Little Millet</option>
-            <option value="Foxtail Millet">Foxtail Millet</option>
-            <option value="Proso Millet">Proso Millet</option>
-            <option value="Kodo Millet">Kodo Millet</option>
-            <option value="Barnyard Millet">Barnyard Millet</option>
-            <option value="Horse Gram">Horse Gram</option>
-            <option value="Bengal Gram">Bengal Gram</option>
-            <option value="Kidney Beans">Kidney Beans</option>
-            <option value="French Beans">French Beans</option>
-            <option value="Cluster Beans">Cluster Beans</option>
-            <option value="Cowpea">Cowpea</option>
-            <option value="Pigeon Pea">Pigeon Pea</option>
-            <option value="Red Kidney Beans">Red Kidney Beans</option>
-            <option value="Green Peas">Green Peas</option>
-            <option value="Carrot">Carrot</option>
-            <option value="Cabbage">Cabbage</option>
-            <option value="Cauliflower">Cauliflower</option>
-            <option value="Spinach">Spinach</option>
-            <option value="Radish">Radish</option>
-            <option value="Brinjal">Brinjal</option>
-            <option value="Pumpkin">Pumpkin</option>
-            <option value="Bottle Gourd">Bottle Gourd</option>
-            <option value="Bitter Gourd">Bitter Gourd</option>
-            <option value="Cucumber">Cucumber</option>
-            <option value="Okra">Okra</option>
-            <option value="Apple">Apple</option>
-            <option value="Banana">Banana</option>
-            <option value="Mango">Mango</option>
-            <option value="Orange">Orange</option>
-            <option value="Grapes">Grapes</option>
-            <option value="Pomegranate">Pomegranate</option>
-            <option value="Guava">Guava</option>
-            <option value="Papaya">Papaya</option>
-            <option value="Lemon">Lemon</option>
-            <option value="Watermelon">Watermelon</option>
-            <option value="Muskmelon">Muskmelon</option>
-          </select>
+              <select id="commoditySelect"><option value="">…</option></select>
             </div>
             <button class="btn btn--icon" id="fetchMandiBtn" aria-label="Refresh prices" title="Refresh">
               <svg aria-hidden="true"><use href="#i-refresh"/></svg>

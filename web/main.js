@@ -21,7 +21,7 @@ const el = {
   weatherBtn: $('fetchWeatherBtn'),
   mandi: $('mandi'),
   mandiBtn: $('fetchMandiBtn'),
-  market: $('marketSelect'),
+  state: $('stateSelect'),
   commodity: $('commoditySelect'),
 };
 
@@ -34,6 +34,9 @@ const state = {
   previewUrl: null,
   history: [],        // recent chat turns sent with each question for follow-ups
   installPrompt: null,
+  mandiState: localStorage.getItem('kv-state') || '',
+  mandiCrop: localStorage.getItem('kv-crop') || '',
+  stateFromUser: !!localStorage.getItem('kv-state'),
 };
 
 // ---------------- i18n ----------------
@@ -60,7 +63,7 @@ const translations = {
     uploadHint: 'One leaf, close up, in daylight works best.', dropTitle: 'Tap to take or choose a photo', dropSub: 'or drag it here',
     clearBtn: 'Clear', cropsLabel: 'Works for', verdictEmpty: 'The diagnosis and remedy will appear here.',
     askHint: 'Answers use your local weather and the mandi prices shown on this page.',
-    weatherHint: 'Right now, near you', mandiHint: 'Latest AGMARKNET rates, ₹ per quintal',
+    weatherHint: 'Right now, near you', mandiHint: "Today's AGMARKNET rates, ₹ per quintal",
     marketLabel: 'Market', cropLabel: 'Crop', footerTag: 'Empowering farmers in every language',
     footerNote: 'Advice is a guide, not a substitute for your local Krishi Vigyan Kendra.',
     remedy: 'What to do', confidence: 'confidence', healthy: 'Healthy', diseased: 'Disease found',
@@ -75,7 +78,9 @@ const translations = {
     voiceUnsupported: 'Voice input is not supported in this browser. Try Chrome on Android or desktop.',
     weatherErr: 'Could not load weather.', mandiErr: 'Could not load mandi prices.',
     mandiEmpty: 'No prices for this market and crop today. Try another market or crop.',
-    variety: 'Variety', min: 'Min', max: 'Max', modal: 'Modal',
+    variety: 'Variety', min: 'Min', max: 'Max', modal: 'Modal', market: 'Market', stateLabel: 'State',
+    mandiSummary: '{n} markets · avg {avg}',
+    cropNotToday: 'No {crop} prices from {state} today. Showing {shown}.', bestPrice: 'Best price', loadingMandi: "Loading today's prices…",
     tipRain: 'Rain expected — hold off on spraying and fertiliser top-dressing.',
     tipWind: 'Windy — spray drift is likely; spray early morning instead.',
     tipHot: 'Hot day — irrigate in the evening to cut evaporation.',
@@ -108,7 +113,9 @@ Object.assign(translations.hi, {
   voiceUnsupported: 'इस ब्राउज़र में आवाज़ से पूछना संभव नहीं है। Android या कंप्यूटर पर Chrome आज़माएँ।',
   weatherErr: 'मौसम लोड नहीं हो पाया।', mandiErr: 'मंडी भाव लोड नहीं हो पाए।',
   mandiEmpty: 'आज इस मंडी और फ़सल के भाव नहीं मिले। दूसरी मंडी या फ़सल चुनें।',
-  variety: 'किस्म', min: 'न्यूनतम', max: 'अधिकतम', modal: 'औसत',
+  variety: 'किस्म', min: 'न्यूनतम', max: 'अधिकतम', modal: 'मॉडल', market: 'मंडी', stateLabel: 'राज्य',
+  mandiSummary: '{n} मंडियाँ · औसत {avg}',
+  cropNotToday: 'आज {state} से {crop} के भाव नहीं आए। {shown} के भाव दिखा रहे हैं।', bestPrice: 'सबसे अच्छा भाव', loadingMandi: 'आज के भाव लोड हो रहे हैं…',
   tipRain: 'बारिश की संभावना — छिड़काव और खाद डालना अभी रोकें।',
   tipWind: 'तेज़ हवा — दवा उड़ सकती है; सुबह जल्दी छिड़काव करें।',
   tipHot: 'गर्म दिन — भाप कम करने के लिए शाम को सिंचाई करें।',
@@ -357,6 +364,9 @@ function farmTip(w) {
 
 function renderWeather(w) {
   state.lastWeather = w;
+  if (w.state && !state.stateFromUser && w.state !== state.mandiState && !state.mandiStateFromWeather) {
+    state.mandiStateFromWeather = true; state.mandiState = w.state; fetchMandi();
+  }
   if (w.temp == null) {
     el.weather.innerHTML = `<p class="note">${esc(w.weather || 'No weather data.')}</p>`;
     return;
@@ -407,19 +417,31 @@ function rangeBar(r) {
   return `<span class="range" aria-hidden="true"><b style="left:calc(${pos}% - 3px)"></b></span>`;
 }
 
+function fillSelect(select, values, chosen) {
+  select.innerHTML = values.map((v) => `<option value="${esc(v)}"${v === chosen ? ' selected' : ''}>${esc(v)}</option>`).join('');
+}
+
 function renderMandi(data) {
   state.lastMandi = data;
+  if (Array.isArray(data.states) && data.states.length) fillSelect(el.state, data.states, data.state);
+  if (Array.isArray(data.commodities) && data.commodities.length) fillSelect(el.commodity, data.commodities, data.commodity);
   const rows = Array.isArray(data.records) ? data.records : [];
   if (!rows.length) {
     el.mandi.innerHTML = `<p class="note">${esc(t('mandiEmpty'))}</p>`;
     return;
   }
-  el.mandi.innerHTML = `
+  const s = data.summary || {};
+  const missing = data.requested_commodity_found === false && state.askedCrop
+    ? `<p class="note note--warn">${esc(t('cropNotToday').replace('{crop}', state.askedCrop).replace('{state}', data.state).replace('{shown}', data.commodity))}</p>`
+    : '';
+  const summary = t('mandiSummary').replace('{n}', s.markets ?? rows.length).replace('{avg}', fmtINR(s.avg_modal));
+  el.mandi.innerHTML = `${missing}
+    <p class="mandi__summary"><span>${esc(summary)}</span><span>${esc(s.date || '')}</span></p>
     <table class="prices">
-      <thead><tr><th>${esc(t('variety'))}</th><th class="num">${esc(t('min'))}</th><th class="num">${esc(t('max'))}</th><th class="num">${esc(t('modal'))}</th></tr></thead>
-      <tbody>${rows.map((r) => `
-        <tr>
-          <td>${esc(r.variety || r.commodity)}<small>${esc(r.market)} · ${esc(r.arrival_date)}</small>${rangeBar(r)}</td>
+      <thead><tr><th>${esc(t('market'))}</th><th class="num">${esc(t('min'))}</th><th class="num">${esc(t('max'))}</th><th class="num">${esc(t('modal'))}</th></tr></thead>
+      <tbody>${rows.map((r, i) => `
+        <tr${i === 0 ? ' class="is-best"' : ''}>
+          <td>${esc(r.market)}${i === 0 ? ` <span class="best">${esc(t('bestPrice'))}</span>` : ''}<small>${esc(r.district)}${r.variety && r.variety !== r.commodity ? ' · ' + esc(r.variety) : ''}</small>${rangeBar(r)}</td>
           <td class="num">${fmtINR(r.min_price)}</td>
           <td class="num">${fmtINR(r.max_price)}</td>
           <td class="num modal">${fmtINR(r.modal_price)}</td>
@@ -429,11 +451,16 @@ function renderMandi(data) {
 }
 
 async function fetchMandi() {
-  el.mandi.innerHTML = skeleton;
-  const params = new URLSearchParams({ market: el.market.value, commodity: el.commodity.value });
+  el.mandi.innerHTML = `<p class="note">${esc(t('loadingMandi'))}</p>${skeleton}`;
+  const params = new URLSearchParams();
+  if (state.mandiState) params.set('state', state.mandiState);
+  if (state.mandiCrop) params.set('commodity', state.mandiCrop);
+  state.askedCrop = state.mandiCrop;
   try {
     const data = await api('/api/mandi?' + params);
     state.mandiText = data.prices || '';
+    if (data.state) state.mandiState = data.state;
+    if (data.commodity) state.mandiCrop = data.commodity;
     renderMandi(data);
   } catch (e) {
     el.mandi.innerHTML = `<p class="note note--err">${esc(t('mandiErr'))}</p>`;
@@ -458,8 +485,16 @@ if (el.suggest) el.suggest.addEventListener('click', (e) => {
 
 el.weatherBtn.addEventListener('click', locateAndFetchWeather);
 el.mandiBtn.addEventListener('click', fetchMandi);
-el.market.addEventListener('change', fetchMandi);
-el.commodity.addEventListener('change', fetchMandi);
+el.state.addEventListener('change', () => {
+  state.mandiState = el.state.value; state.mandiCrop = el.commodity.value; state.stateFromUser = true;
+  localStorage.setItem('kv-state', state.mandiState);
+  fetchMandi();
+});
+el.commodity.addEventListener('change', () => {
+  state.mandiCrop = el.commodity.value;
+  localStorage.setItem('kv-crop', state.mandiCrop);
+  fetchMandi();
+});
 
 el.lang.value = state.lang;
 el.lang.addEventListener('change', () => {

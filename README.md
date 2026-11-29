@@ -37,7 +37,7 @@ Most advisory apps are English-first, heavy on data, or ignore local context.
 | 💬 | **Ask anything** — by typing or speaking, with follow-up questions | LLM on Groq (`gpt-oss-120b`, ~2 s replies), with your local weather, mandi prices and the last few turns as context |
 | 🗣️ | **Hear the answer** | Browser speech, with a gTTS fallback on the server |
 | 🌦️ | **Weather near you** — plus a spray/irrigation tip | OpenWeatherMap + browser geolocation |
-| 💰 | **Mandi prices** — min / max / modal ₹ per quintal | AGMARKNET via data.gov.in, 50+ markets, 70+ crops |
+| 💰 | **Mandi prices** — min / max / modal ₹ per quintal | AGMARKNET via data.gov.in: 500+ markets and 150+ crops a day, best price first, state picked from your location |
 | 🌐 | **13 languages** | English, हिन्दी, বাংলা, தமிழ், తెలుగు, मराठी, ગુજરાતી, ಕನ್ನಡ, മലയാളം, ਪੰਜਾਬੀ, اردو, ଓଡ଼ିଆ, অসমীয়া |
 | 📲 | **Installable, works offline** | PWA manifest + service worker: the app opens with no signal and shows an offline banner |
 

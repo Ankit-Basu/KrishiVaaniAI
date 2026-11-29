@@ -29,16 +29,35 @@ WEATHER_JSON = {
     'main': {'temp': 24.3, 'feels_like': 25.0, 'humidity': 88},
     'wind': {'speed': 3.0},
 }
-MANDI_JSON = {'records': [{
-    'state': 'Delhi', 'district': 'Delhi', 'market': 'Azadpur', 'commodity': 'Tomato', 'variety': 'Hybrid',
-    'arrival_date': '27/11/2026', 'min_price': '1200', 'max_price': '2000', 'modal_price': '1600', 'grade': 'FAQ',
-}]}
+def mandi_row(state, market, commodity, modal, district='Dist'):
+    return {'state': state, 'district': district, 'market': market, 'commodity': commodity, 'variety': 'Other',
+            'grade': 'FAQ', 'arrival_date': '29/11/2026', 'min_price': modal - 100, 'max_price': modal + 100,
+            'modal_price': modal}
+
+
+# 2,500 rows -> the API is paged (1,000 per page): 3 requests
+MANDI_ROWS = (
+    [mandi_row('Punjab', f'Mkt{i}', 'Wheat', 2400 + i) for i in range(30)]
+    + [mandi_row('Punjab', 'Khanna', 'Potato', 900)]
+    + [mandi_row('Punjab', 'Patti', 'Carrot', 1)]  # data-entry slip: must be dropped
+    + [mandi_row('Keralam', 'Mukkom', 'Banana', 4000)]
+    + [mandi_row('Uttar Pradesh', f'Up{i}', 'Paddy(Common)', 2200) for i in range(2468)]
+)
+
+
+def fake_mandi_api(calls):
+    def get(url, params=None, headers=None, **k):
+        calls.append((params.get('offset'), headers.get('User-Agent', '')))
+        off, lim = params['offset'], params['limit']
+        return FakeResponse({'total': len(MANDI_ROWS), 'records': MANDI_ROWS[off:off + lim]})
+    return get
 
 
 @pytest.fixture(autouse=True)
 def clean_state(monkeypatch):
-    for cache in (server.weather_cache, server.mandi_cache, server.translation_cache):
+    for cache in (server.weather_cache, server.translation_cache):
         cache.clear()
+    server._mandi.update(at=0.0, records=[])
     server._hits.clear()
     monkeypatch.setattr(server, 'RATE_LIMIT_PER_MIN', 30)
     yield
@@ -164,13 +183,20 @@ def test_chat_failure_does_not_leak_details(client, monkeypatch):
 
 
 # ---------------------------------------------------------------- weather + mandi
-def test_weather_is_parsed_and_cached(client, monkeypatch):
+def test_weather_is_parsed_cached_and_has_state(client, monkeypatch):
     calls = []
-    monkeypatch.setattr(server.requests, 'get', lambda *a, **k: calls.append(k['params']) or FakeResponse(WEATHER_JSON))
-    for lat in ('18.5204', '18.5211'):  # same ~1 km cell -> one upstream call
+
+    def get(url, params=None, **k):
+        calls.append(url)
+        if 'geo/1.0/reverse' in url:
+            return FakeResponse([{'name': 'Pune', 'state': 'Maharashtra'}])
+        return FakeResponse(WEATHER_JSON)
+    monkeypatch.setattr(server.requests, 'get', get)
+    for lat in ('18.5204', '18.5211'):  # same ~1 km cell -> served from cache
         data = client.get(f'/api/weather?lat={lat}&lon=73.8567').get_json()
     assert data['city'] == 'Pune' and data['humidity'] == 88 and data['wind_kmh'] == 10.8
-    assert len(calls) == 1
+    assert data['state'] == 'Maharashtra'
+    assert len(calls) == 2  # one weather call + one reverse-geocode call
 
 
 def test_weather_failure_returns_friendly_message(client, monkeypatch):
@@ -178,22 +204,47 @@ def test_weather_failure_returns_friendly_message(client, monkeypatch):
     assert client.get('/api/weather?city=Pune').get_json() == {'weather': 'Weather unavailable right now.'}
 
 
-def test_mandi_records_are_slimmed_and_cached(client, monkeypatch):
+def test_mandi_downloads_all_pages_once_with_user_agent(client, monkeypatch):
     calls = []
-    monkeypatch.setattr(server.requests, 'get', lambda *a, **k: calls.append(1) or FakeResponse(MANDI_JSON))
-    for _ in range(2):
-        data = client.get('/api/mandi?market=delhi&commodity=tomato').get_json()
-    rec = data['records'][0]
-    assert set(rec) == set(server.MANDI_FIELDS) and rec['modal_price'] == '1600'
-    assert 'Tomato in Azadpur' in data['prices']
-    assert len(calls) == 1
+    monkeypatch.setattr(server.requests, 'get', fake_mandi_api(calls))
+    for _ in range(3):
+        client.get('/api/mandi?state=Punjab&commodity=Wheat')
+    assert sorted(c[0] for c in calls) == [0, 1000, 2000]  # one day download, then cached
+    assert all(ua.startswith('KrishiVaani/') for _, ua in calls)  # data.gov.in stalls python-requests' UA
 
 
-def test_mandi_failure_is_not_cached(client, monkeypatch):
+def test_mandi_best_price_first_with_summary(client, monkeypatch):
+    monkeypatch.setattr(server.requests, 'get', fake_mandi_api([]))
+    data = client.get('/api/mandi?state=punjab&commodity=wheat').get_json()
+    assert data['state'] == 'Punjab' and data['commodity'] == 'Wheat'
+    prices = [r['modal_price'] for r in data['records']]
+    assert prices == sorted(prices, reverse=True) and prices[0] == 2429 and len(prices) == 12
+    assert data['summary']['markets'] == 30 and data['summary']['best'] == 'Mkt29'
+    assert data['commodities'] == ['Wheat', 'Potato']  # only crops with prices in Punjab today
+    assert data['states'] == ['Keralam', 'Punjab', 'Uttar Pradesh']
+    assert 'Wheat in Punjab' in data['prices'] and 'Mkt29 ₹2429' in data['prices']
+    assert set(data['records'][0]) == set(server.MANDI_FIELDS)
+
+
+@pytest.mark.parametrize('asked, expected_state, crop, expected_crop', [
+    ('Kerala', 'Keralam', '', 'Banana'),            # geocoder spelling -> dataset spelling
+    ('Uttar Pradesh', 'Uttar Pradesh', 'Paddy', 'Paddy(Common)'),  # prefix match
+    ('Atlantis', 'Uttar Pradesh', 'Wheat', 'Paddy(Common)'),       # unknown -> default state, its top crop
+])
+def test_mandi_state_and_crop_matching(client, monkeypatch, asked, expected_state, crop, expected_crop):
+    monkeypatch.setattr(server.requests, 'get', fake_mandi_api([]))
+    data = client.get('/api/mandi', query_string={'state': asked, 'commodity': crop}).get_json()
+    assert (data['state'], data['commodity']) == (expected_state, expected_crop)
+
+
+def test_mandi_failure_serves_last_good_copy(client, monkeypatch):
     monkeypatch.setattr(server.requests, 'get', lambda *a, **k: FakeResponse({}, status=500))
-    assert client.get('/api/mandi').get_json()['records'] == []
-    monkeypatch.setattr(server.requests, 'get', lambda *a, **k: FakeResponse(MANDI_JSON))
-    assert len(client.get('/api/mandi').get_json()['records']) == 1
+    assert client.get('/api/mandi').get_json()['records'] == []  # nothing cached yet -> friendly empty
+    monkeypatch.setattr(server.requests, 'get', fake_mandi_api([]))
+    assert client.get('/api/mandi?state=Punjab').get_json()['records']
+    server._mandi['at'] = 0.0  # expire, then the API goes down
+    monkeypatch.setattr(server.requests, 'get', lambda *a, **k: FakeResponse({}, status=503))
+    assert client.get('/api/mandi?state=Punjab').get_json()['commodity'] == 'Wheat'
 
 
 def test_chat_reply_markdown_is_stripped(client, monkeypatch):
