@@ -7,7 +7,7 @@ services:
     plan: free
     region: singapore
     buildCommand: pip install --upgrade pip && pip install -r requirements.txt
-    startCommand: gunicorn app:app --bind 0.0.0.0:$PORT --workers 1 --threads 4 --timeout 120
+    startCommand: gunicorn app:app --bind 0.0.0.0:$PORT --workers 1 --threads 8 --timeout 120
     healthCheckPath: /healthz
     autoDeploy: true
     envVars:
@@ -18,4 +18,7 @@ services:
       - key: OPENWEATHER_API_KEY
         sync: false
       - key: MANDI_API_KEY
+        sync: false
+      # Set after deploying the Vercel relay, e.g. https://krishivaaniai.vercel.app/api/mandi-day
+      - key: MANDI_RELAY_URL
         sync: false

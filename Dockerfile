@@ -17,4 +17,4 @@ RUN useradd -m -u 1000 user && chown -R user /app
 USER user
 
 EXPOSE 7860
-CMD gunicorn app:app --bind 0.0.0.0:${PORT} --workers 1 --threads 4 --timeout 120
+CMD gunicorn app:app --bind 0.0.0.0:${PORT} --workers 1 --threads 8 --timeout 120

@@ -312,8 +312,22 @@ MIN_PLAUSIBLE_PRICE = 100  # ₹ per quintal
 # data.gov.in stalls requests that use the default python-requests User-Agent
 HTTP_HEADERS = {'User-Agent': 'KrishiVaani/1.0 (+https://github.com/Ankit-Basu/KrishiVaaniAI)',
                 'Accept': 'application/json'}
-_mandi = {'at': 0.0, 'records': []}
+# data.gov.in often stalls requests from servers outside India (Render's nearest region is
+# Singapore). MANDI_RELAY_URL points at web/api/mandi-day.js running on Vercel in Mumbai,
+# which fetches the day's data from an Indian IP. Without it we call data.gov.in directly.
+MANDI_RELAY_URL = os.getenv('MANDI_RELAY_URL', '').strip()
+MANDI_RETRY_AFTER = 120  # seconds to wait after a failed download before trying again
+_mandi = {'at': 0.0, 'records': [], 'loading': False, 'retry_at': 0.0, 'done': threading.Event(), 'source': None}
+_mandi['done'].set()
 _mandi_lock = threading.Lock()
+
+
+class MandiLoading(Exception):
+    """Today's prices are still downloading in the background."""
+
+
+class MandiUnavailable(Exception):
+    """The last download failed and there is no earlier copy to serve."""
 
 
 def _to_int(v):
@@ -325,13 +339,17 @@ def _to_int(v):
 
 def _mandi_page(offset):
     params = {'api-key': MANDI_API_KEY, 'format': 'json', 'limit': MANDI_PAGE, 'offset': offset}
-    resp = requests.get(MANDI_URL, params=params, headers=HTTP_HEADERS, timeout=30)
+    resp = requests.get(MANDI_URL, params=params, headers=HTTP_HEADERS, timeout=(5, 20))
     resp.raise_for_status()
     return resp.json()
 
 
-def fetch_mandi_day():
-    """Download every record of today's AGMARKNET dataset (pages fetched in parallel)."""
+def _download_rows():
+    """Raw rows of today's AGMARKNET dataset, via the Mumbai relay or directly (pages in parallel)."""
+    if MANDI_RELAY_URL:
+        resp = requests.get(MANDI_RELAY_URL, headers=HTTP_HEADERS, timeout=(5, 50))
+        resp.raise_for_status()
+        return resp.json().get('records', []), 'relay'
     first = _mandi_page(0)
     rows = list(first.get('records', []))
     total = int(first.get('total') or len(rows))
@@ -339,6 +357,13 @@ def fetch_mandi_day():
     with ThreadPoolExecutor(max_workers=4) as pool:
         for page in pool.map(_mandi_page, offsets):
             rows.extend(page.get('records', []))
+    return rows, 'direct'
+
+
+def fetch_mandi_day():
+    """Today's records, cleaned: numeric prices, trimmed names, implausible prices dropped."""
+    rows, source = _download_rows()
+    _mandi['source'] = source
     out = []
     for r in rows:
         rec = {k: r.get(k) for k in MANDI_FIELDS}
@@ -352,21 +377,47 @@ def fetch_mandi_day():
     return out
 
 
-def mandi_records():
-    """Today's records, refreshed hourly; serves the last good copy if a refresh fails."""
+def _refresh_mandi(done):
+    try:
+        fresh = fetch_mandi_day()
+        if not fresh:
+            raise RuntimeError('AGMARKNET returned no usable records')
+        with _mandi_lock:
+            _mandi.update(at=time.monotonic(), records=fresh, retry_at=0.0)
+        app.logger.info('mandi prices loaded: %d records via %s', len(fresh), _mandi['source'])
+    except Exception:
+        app.logger.exception('mandi download failed; retrying in %ss', MANDI_RETRY_AFTER)
+        with _mandi_lock:
+            _mandi['retry_at'] = time.monotonic() + MANDI_RETRY_AFTER
+    finally:
+        with _mandi_lock:
+            _mandi['loading'] = False
+        done.set()
+
+
+def mandi_records(wait=8.0):
+    """Today's records. Downloads happen in a background thread, so a slow or blocked
+    data.gov.in can never tie up the web server: callers get the cached copy (even if stale)
+    straight away, or wait at most `wait` seconds for the first download."""
+    now = time.monotonic()
     with _mandi_lock:
-        if _mandi['records'] and time.monotonic() - _mandi['at'] < MANDI_TTL:
+        records = _mandi['records']
+        if records and now - _mandi['at'] < MANDI_TTL:
+            return records
+        if not _mandi['loading'] and now >= _mandi['retry_at']:
+            _mandi.update(loading=True, done=threading.Event())
+            threading.Thread(target=_refresh_mandi, args=(_mandi['done'],), daemon=True).start()
+        if records:
+            return records  # stale copy while a refresh runs
+        done, loading = _mandi['done'], _mandi['loading']
+    if loading and wait:
+        done.wait(wait)
+    with _mandi_lock:
+        if _mandi['records']:
             return _mandi['records']
-        try:
-            fresh = fetch_mandi_day()
-        except Exception:
-            if _mandi['records']:
-                app.logger.exception('mandi refresh failed; serving the previous copy')
-                return _mandi['records']
-            raise
-        if fresh:
-            _mandi.update(at=time.monotonic(), records=fresh)
-        return fresh or _mandi['records']
+        if _mandi['loading']:
+            raise MandiLoading()
+    raise MandiUnavailable()
 
 
 def _norm(s):
@@ -456,8 +507,11 @@ def healthz():
         'configured': {  # booleans only, never the keys
             'llm': bool(GROQ_API_KEYS or GEMINI_API_KEY),
             'openweather': bool(OPENWEATHER_API_KEY),
-            'mandi': bool(MANDI_API_KEY),
+            'mandi': bool(MANDI_API_KEY or MANDI_RELAY_URL),
         },
+        'mandi': {'via': 'relay' if MANDI_RELAY_URL else 'direct', 'records': len(_mandi['records']),
+                  'loading': _mandi['loading'],
+                  'age_min': round((time.monotonic() - _mandi['at']) / 60) if _mandi['records'] else None},
         'llm': {'provider': 'groq' if GROQ_API_KEYS else 'gemini' if GEMINI_API_KEY else None,
                 'model': GROQ_MODEL if GROQ_API_KEYS else GEMINI_MODEL,
                 'keys': len(GROQ_API_KEYS) if GROQ_API_KEYS else int(bool(GEMINI_API_KEY))},
@@ -524,6 +578,11 @@ def mandi():
     commodity = request.args.get('commodity', '').strip()[:60]
     try:
         view = mandi_view(state, commodity)
+    except MandiLoading:
+        # First download still running: the page shows "loading" and asks again shortly
+        return jsonify({'loading': True, 'retry_after': 5, 'prices': '', 'records': [], 'states': [], 'commodities': []})
+    except MandiUnavailable:
+        return jsonify({'prices': 'Mandi prices unavailable right now.', 'records': [], 'states': [], 'commodities': []})
     except Exception:
         app.logger.exception('mandi lookup failed')
         return jsonify({'prices': 'Mandi prices unavailable right now.', 'records': [], 'states': [], 'commodities': []})
@@ -617,16 +676,12 @@ def chat():
         return jsonify({'reply': 'Sorry, the assistant is unavailable right now. Please try again.'})
 
 
-def _warm_mandi():
+# Start downloading today's prices at startup (in the background) so the first visitor doesn't wait
+if (MANDI_API_KEY or MANDI_RELAY_URL) and 'pytest' not in sys.modules:
     try:
-        mandi_records()
-    except Exception:
-        app.logger.warning('could not pre-load mandi prices; will retry on first request')
-
-
-# Load today's prices in the background at startup so the first visitor doesn't wait
-if MANDI_API_KEY and 'pytest' not in sys.modules:
-    threading.Thread(target=_warm_mandi, daemon=True).start()
+        mandi_records(wait=0)
+    except (MandiLoading, MandiUnavailable):
+        pass
 
 
 if __name__ == '__main__':

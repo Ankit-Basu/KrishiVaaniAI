@@ -1,6 +1,0 @@
-{
-  "outputDirectory": "web",
-  "rewrites": [
-    { "source": "/api/:path*", "destination": "https://YOUR-BACKEND-URL/api/:path*" }
-  ]
-}

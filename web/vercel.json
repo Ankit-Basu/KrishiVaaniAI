@@ -1,0 +1,11 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "regions": ["bom1"],
+  "functions": {
+    "api/mandi-day.js": { "maxDuration": 60 }
+  },
+  "rewrites": [
+    { "source": "/api/:path((?!mandi-day).*)", "destination": "https://krishivaani-bluj.onrender.com/api/:path" },
+    { "source": "/healthz", "destination": "https://krishivaani-bluj.onrender.com/healthz" }
+  ]
+}

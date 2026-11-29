@@ -458,6 +458,14 @@ async function fetchMandi() {
   state.askedCrop = state.mandiCrop;
   try {
     const data = await api('/api/mandi?' + params);
+    if (data.loading && (state.mandiTries = (state.mandiTries || 0) + 1) <= 12) {
+      // The server is still downloading today's prices: ask again shortly
+      el.mandi.innerHTML = `<p class="note">${esc(t('loadingMandi'))}</p>${skeleton}`;
+      clearTimeout(state.mandiTimer);
+      state.mandiTimer = setTimeout(fetchMandi, (data.retry_after || 5) * 1000);
+      return;
+    }
+    state.mandiTries = 0;
     state.mandiText = data.prices || '';
     if (data.state) state.mandiState = data.state;
     if (data.commodity) state.mandiCrop = data.commodity;

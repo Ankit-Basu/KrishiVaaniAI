@@ -3,6 +3,8 @@ so these run offline and need no API keys. Run with:  python -m pytest -q"""
 import io
 import os
 import sys
+import threading
+import time
 
 import pytest
 from PIL import Image
@@ -57,10 +59,17 @@ def fake_mandi_api(calls):
 def clean_state(monkeypatch):
     for cache in (server.weather_cache, server.translation_cache):
         cache.clear()
-    server._mandi.update(at=0.0, records=[])
+    reset_mandi()
     server._hits.clear()
     monkeypatch.setattr(server, 'RATE_LIMIT_PER_MIN', 30)
+    monkeypatch.setattr(server, 'MANDI_RELAY_URL', '')
     yield
+    server._mandi['done'].wait(10)  # let any background download finish before the next test
+
+
+def reset_mandi():
+    server._mandi['done'].wait(10)
+    server._mandi.update(at=0.0, records=[], loading=False, retry_at=0.0)
 
 
 @pytest.fixture
@@ -239,12 +248,45 @@ def test_mandi_state_and_crop_matching(client, monkeypatch, asked, expected_stat
 
 def test_mandi_failure_serves_last_good_copy(client, monkeypatch):
     monkeypatch.setattr(server.requests, 'get', lambda *a, **k: FakeResponse({}, status=500))
-    assert client.get('/api/mandi').get_json()['records'] == []  # nothing cached yet -> friendly empty
+    data = client.get('/api/mandi').get_json()
+    assert data['records'] == [] and 'unavailable' in data['prices']  # nothing cached yet -> friendly empty
+    # a failed download backs off instead of hammering data.gov.in on every request
+    assert server._mandi['retry_at'] > time.monotonic()
+    reset_mandi()
     monkeypatch.setattr(server.requests, 'get', fake_mandi_api([]))
     assert client.get('/api/mandi?state=Punjab').get_json()['records']
     server._mandi['at'] = 0.0  # expire, then the API goes down
     monkeypatch.setattr(server.requests, 'get', lambda *a, **k: FakeResponse({}, status=503))
-    assert client.get('/api/mandi?state=Punjab').get_json()['commodity'] == 'Wheat'
+    assert client.get('/api/mandi?state=Punjab').get_json()['commodity'] == 'Wheat'  # stale copy served
+
+
+def test_slow_mandi_source_never_blocks_the_server(client, monkeypatch):
+    release = threading.Event()
+
+    def stuck(*a, **k):
+        release.wait(5)  # data.gov.in hanging
+        return FakeResponse({}, status=504)
+    monkeypatch.setattr(server.requests, 'get', stuck)
+    monkeypatch.setattr(server, 'mandi_records', lambda wait=0.3, _f=server.mandi_records: _f(wait=wait))
+    t = time.monotonic()
+    data = client.get('/api/mandi?state=Punjab').get_json()
+    assert data['loading'] is True and data['retry_after'] == 5 and time.monotonic() - t < 2
+    t = time.monotonic()
+    assert client.get('/healthz').status_code == 200 and time.monotonic() - t < 0.5
+    release.set()
+
+
+def test_mandi_uses_relay_when_configured(client, monkeypatch):
+    seen = []
+    monkeypatch.setattr(server, 'MANDI_RELAY_URL', 'https://relay.example/api/mandi-day')
+
+    def get(url, **k):
+        seen.append(url)
+        return FakeResponse({'records': MANDI_ROWS})
+    monkeypatch.setattr(server.requests, 'get', get)
+    data = client.get('/api/mandi?state=Punjab&commodity=Wheat').get_json()
+    assert data['summary']['markets'] == 30 and seen == ['https://relay.example/api/mandi-day']
+    assert client.get('/healthz').get_json()['mandi']['via'] == 'relay'
 
 
 def test_chat_reply_markdown_is_stripped(client, monkeypatch):
