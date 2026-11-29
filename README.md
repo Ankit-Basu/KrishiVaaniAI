@@ -78,18 +78,19 @@ flowchart LR
     F --> M[MobileNetV2 on ONNX Runtime<br/>model/leaf_disease.onnx]
     F --> G[Groq LLM<br/>chat + translation, 5 keys in rotation]
     F --> W[OpenWeatherMap<br/>weather + state from location]
-    F -->|hourly| R[Vercel function in Mumbai<br/>web/api/mandi-day.js]
-    R --> A[AGMARKNET<br/>data.gov.in]
     F --> T[gTTS]
+    V -->|/api/mandi| MV[Vercel functions in Mumbai<br/>web/api/mandi.js + mandi-day.js]
+    MV --> A[AGMARKNET<br/>data.gov.in]
 ```
 
 - **Vercel** serves the static site from its CDN and forwards `/api/*` to Render.
 - **Render** (free plan) runs one Flask process: the leaf model, chat, weather, mandi and speech endpoints.
   It can also serve the whole site on its own: https://krishivaani-bluj.onrender.com
-- **Mandi relay:** data.gov.in stalls requests from outside India, and Render's nearest region is Singapore,
-  so a small Vercel function pinned to Mumbai downloads the day's prices (~8,000 rows) and Vercel's CDN caches
-  them. Flask fetches that once an hour in a background thread and filters it locally, so the web server never
-  waits on a slow upstream.
+- **Mandi prices on the edge:** data.gov.in stalls requests from servers outside India, and Render's nearest
+  region is Singapore. So mandi prices are served by two small Vercel functions pinned to Mumbai: `mandi-day`
+  downloads the day's ~8,000 prices (CDN-cached 30 min) and `mandi` picks the state, crop and best market from it.
+  The Render-hosted page calls the same function cross-origin. Flask keeps its own `/api/mandi` (background
+  download, never blocks a request) for local development and hosts inside India.
 
 ## Project structure
 
@@ -107,7 +108,8 @@ KrishiVaaniAI/
 │   ├── sw.js              # service worker: offline shell, never caches /api
 │   ├── manifest.webmanifest
 │   ├── vercel.json        # Vercel: /api -> Render, functions in Mumbai
-│   ├── api/mandi-day.js   # Vercel function: data.gov.in relay (Mumbai)
+│   ├── api/mandi.js       # Vercel function: prices by state/crop, best first (Mumbai)
+│   ├── api/mandi-day.js   # Vercel function: the day's AGMARKNET data, CDN-cached
 │   ├── css/style.css
 │   └── images/            # hero art, app icons, social preview
 ├── tests/test_app.py      # pytest suite, external APIs mocked
@@ -162,8 +164,8 @@ python -m pytest -q
 |---|---|---|
 | `GROQ_API_KEYS` | yes | Chat answers and translated remedies. Comma-separated; used in rotation |
 | `OPENWEATHER_API_KEY` | yes | Weather card and chat context |
-| `MANDI_API_KEY` | yes | Mandi prices (data.gov.in). Also set on Vercel for the relay |
-| `MANDI_RELAY_URL` | no | e.g. `https://krishivaaniai.vercel.app/api/mandi-day`. Needed when the server runs outside India |
+| `MANDI_API_KEY` | yes | Mandi prices (data.gov.in). On Vercel it powers `/api/mandi`; on Flask it's used when hosted in India or run locally |
+| `MANDI_RELAY_URL` | no | Optional for Flask: fetch the day's data through `https://<vercel-app>/api/mandi-day` |
 | `GROQ_MODEL` | no | Defaults to `openai/gpt-oss-120b` |
 | `GEMINI_API_KEY` / `GEMINI_MODEL` | no | Use Gemini instead; only when `GROQ_API_KEYS` is empty |
 | `PORT` | no | Defaults to `5000` |
@@ -193,7 +195,7 @@ This project runs entirely on free tiers:
 | API + leaf model | Render (Free), from `render.yaml` | https://krishivaani-bluj.onrender.com |
 
 Short version: on **Render**, *New → Blueprint →* this repo and paste the keys; on **Vercel**, import the repo with
-root directory `web`, add `MANDI_API_KEY`, then set `MANDI_RELAY_URL` on Render. Every push to `main` redeploys both.
+root directory `web` and add `MANDI_API_KEY`. Every push to `main` redeploys both.
 Full steps: **[DEPLOY.md](DEPLOY.md)**.
 
 ## The model

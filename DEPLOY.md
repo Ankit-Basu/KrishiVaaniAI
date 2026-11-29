@@ -45,8 +45,10 @@ Notes:
 ## 2. Vercel: front-end + Mumbai relay for mandi prices (free)
 
 data.gov.in often stalls requests from servers outside India, and Render's nearest region is Singapore.
-The Vercel project fixes that: it serves the site from `web/`, forwards `/api/*` to Render, and runs one tiny
-function, `web/api/mandi-day.js`, **in Mumbai (`bom1`)** that downloads the day's mandi prices for Render.
+The Vercel project fixes that: it serves the site from `web/`, forwards `/api/*` to Render, and serves mandi
+prices itself from two small functions **in Mumbai (`bom1`)**: `web/api/mandi-day.js` downloads the day's data
+(CDN-cached 30 min) and `web/api/mandi.js` returns the prices for a state and crop. The Render-hosted page
+calls the same Vercel function, so mandi prices work on both URLs.
 
 1. https://vercel.com → **Continue with GitHub** → **Add New… → Project** → **Import** `KrishiVaaniAI`.
 2. **Root Directory** → **Edit** → choose **`web`** → **Continue**. (Not `./`: at the repo root Vercel
@@ -54,15 +56,14 @@ function, `web/api/mandi-day.js`, **in Mumbai (`bom1`)** that downloads the day'
 3. **Application / Framework Preset** → **Other**. Leave the build settings empty.
 4. **Environment Variables** → add `MANDI_API_KEY` (same value as on Render). No other keys go on Vercel.
 5. **Deploy** (under a minute). Note the URL, e.g. `https://krishivaaniai.vercel.app`.
-6. Check the relay: open `https://<vercel-url>/api/mandi-day`. You should get JSON with thousands of
-   `records` (the first call takes a few seconds; then the CDN caches it for 30 minutes).
-7. On **Render** → your service → **Environment** → **Add Environment Variable**:
-   `MANDI_RELAY_URL` = `https://<vercel-url>/api/mandi-day` → **Save, rebuild, and deploy**.
-8. Check: `https://<render-url>/healthz` shows `"mandi": {"via": "relay", "records": <thousands>, ...}`
-   (give it ~10 s after the deploy finishes), and the Mandi card loads on both URLs.
+6. Check: open `https://<vercel-url>/api/mandi?state=Uttar%20Pradesh&commodity=Wheat`. You should get
+   JSON with today's markets, best price first (the first call takes a few seconds; then it's cached).
+7. If your Vercel URL is not `krishivaaniai.vercel.app`, update `MANDI_API` at the top of `web/main.js`
+   (the Render-hosted page uses it) and push.
 
 `web/vercel.json` holds the Render URL for the `/api` forwarding and pins functions to Mumbai.
-If your Render URL ever changes, update it there and push.
+If your Render URL ever changes, update it there and push. `MANDI_RELAY_URL` on Render is optional and can be
+removed: the page no longer asks Render for mandi prices.
 
 **Netlify** (alternative static host): `netlify.toml` publishes `web/` and forwards `/api/*` to Render.
 It doesn't run the Mumbai relay, so keep the Vercel project for that.

@@ -2,6 +2,13 @@
 // Talks to the Flask API at /api/* (same origin, or proxied by Netlify/Vercel).
 
 const $ = (id) => document.getElementById(id);
+
+// Mandi prices are computed by a Vercel function in Mumbai (web/api/mandi.js), because data.gov.in
+// stalls requests from servers outside India. Pages served by Render call it cross-origin;
+// on Vercel and in local development it's the same-origin /api/mandi.
+const MANDI_API = location.hostname.endsWith('.onrender.com')
+  ? 'https://krishivaaniai.vercel.app/api/mandi'
+  : '/api/mandi';
 const el = {
   lang: $('langSelect'),
   imageInput: $('imageInput'),
@@ -457,7 +464,7 @@ async function fetchMandi() {
   if (state.mandiCrop) params.set('commodity', state.mandiCrop);
   state.askedCrop = state.mandiCrop;
   try {
-    const data = await api('/api/mandi?' + params);
+    const data = await api(MANDI_API + '?' + params);
     if (data.loading && (state.mandiTries = (state.mandiTries || 0) + 1) <= 12) {
       // The server is still downloading today's prices: ask again shortly
       el.mandi.innerHTML = `<p class="note">${esc(t('loadingMandi'))}</p>${skeleton}`;

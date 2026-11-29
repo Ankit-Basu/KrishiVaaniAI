@@ -24,7 +24,7 @@ jobs:
         run: python -m pytest -q
 
       - name: Front-end syntax check
-        run: node --check web/main.js && node --check web/sw.js && node --check web/api/mandi-day.js
+        run: node --check web/main.js && node --check web/sw.js && node --check web/api/mandi-day.js && node --check web/api/mandi.js
 
   docker:
     runs-on: ubuntu-latest
