@@ -17,7 +17,11 @@ in any of 13 Indian languages.
 ![ONNX Runtime](https://img.shields.io/badge/ONNX_Runtime-inference-005CED?logo=onnx&logoColor=white)
 ![Groq](https://img.shields.io/badge/LLM-Groq-F55036)
 
-[Screenshots](#screenshots) · [Deploy for free](DEPLOY.md) · [Report a bug](https://github.com/Ankit-Basu/KrishiVaaniAI/issues)
+### [▶ Try it live: krishivaaniai.vercel.app](https://krishivaaniai.vercel.app)
+
+[Screenshots](#screenshots) · [How it works](#how-it-works) · [Deploy for free](DEPLOY.md) · [Report a bug](https://github.com/Ankit-Basu/KrishiVaaniAI/issues)
+
+<sub>Free hosting: the backend sleeps when idle, so the first request after a while can take ~50 s.</sub>
 
 </div>
 
@@ -38,7 +42,7 @@ Most advisory apps are English-first, heavy on data, or ignore local context.
 | 💬 | **Ask anything** — by typing or speaking, with follow-up questions | LLM on Groq (`gpt-oss-120b`, ~2 s replies), with your local weather, mandi prices and the last few turns as context |
 | 🗣️ | **Hear the answer** | Browser speech, with a gTTS fallback on the server |
 | 🌦️ | **Weather near you** — plus a spray/irrigation tip | OpenWeatherMap + browser geolocation |
-| 💰 | **Mandi prices** — min / max / modal ₹ per quintal | AGMARKNET via data.gov.in: 500+ markets and 150+ crops a day, best price first, state picked from your location |
+| 💰 | **Mandi prices** — today's min / max / modal ₹ per quintal, best market first | AGMARKNET via data.gov.in: 500+ markets and 150+ crops a day, best price first, state picked from your location |
 | 🌐 | **13 languages** | English, हिन्दी, বাংলা, தமிழ், తెలుగు, मराठी, ગુજરાતી, ಕನ್ನಡ, മലയാളം, ਪੰਜਾਬੀ, اردو, ଓଡ଼ିଆ, অসমীয়া |
 | 📲 | **Installable, works offline** | PWA manifest + service worker: the app opens with no signal and shows an offline banner |
 
@@ -69,15 +73,23 @@ The UI is a pixel-art interface built with plain HTML/CSS/JS (no build step): pi
 
 ```mermaid
 flowchart LR
-    U[Farmer's phone<br/>web/ — HTML, CSS, JS] -->|/api/*| F[Flask app.py]
+    U[Farmer's phone<br/>PWA: HTML, CSS, JS] --> V[Vercel CDN<br/>krishivaaniai.vercel.app]
+    V -->|/api/*| F[Flask on Render<br/>app.py]
     F --> M[MobileNetV2 on ONNX Runtime<br/>model/leaf_disease.onnx]
-    F --> G[Groq LLM<br/>chat + translation]
-    F --> W[OpenWeatherMap]
-    F --> A[AGMARKNET<br/>data.gov.in]
+    F --> G[Groq LLM<br/>chat + translation, 5 keys in rotation]
+    F --> W[OpenWeatherMap<br/>weather + state from location]
+    F -->|hourly| R[Vercel function in Mumbai<br/>web/api/mandi-day.js]
+    R --> A[AGMARKNET<br/>data.gov.in]
     F --> T[gTTS]
 ```
 
-One Flask process serves both the website and the API, so a single deploy is enough.
+- **Vercel** serves the static site from its CDN and forwards `/api/*` to Render.
+- **Render** (free plan) runs one Flask process: the leaf model, chat, weather, mandi and speech endpoints.
+  It can also serve the whole site on its own: https://krishivaani-bluj.onrender.com
+- **Mandi relay:** data.gov.in stalls requests from outside India, and Render's nearest region is Singapore,
+  so a small Vercel function pinned to Mumbai downloads the day's prices (~8,000 rows) and Vercel's CDN caches
+  them. Flask fetches that once an hour in a background thread and filters it locally, so the web server never
+  waits on a slow upstream.
 
 ## Project structure
 
@@ -94,6 +106,8 @@ KrishiVaaniAI/
 │   ├── main.js            # UI logic, i18n, voice, API calls
 │   ├── sw.js              # service worker: offline shell, never caches /api
 │   ├── manifest.webmanifest
+│   ├── vercel.json        # Vercel: /api -> Render, functions in Mumbai
+│   ├── api/mandi-day.js   # Vercel function: data.gov.in relay (Mumbai)
 │   ├── css/style.css
 │   └── images/            # hero art, app icons, social preview
 ├── tests/test_app.py      # pytest suite, external APIs mocked
@@ -110,8 +124,7 @@ KrishiVaaniAI/
 ├── requirements-dev.txt   # + pytest
 ├── Dockerfile             # any Docker host
 ├── render.yaml            # Render blueprint (recommended free host)
-├── netlify.toml           # Netlify: static site + /api proxy
-├── vercel.json            # Vercel: static site + /api proxy
+├── netlify.toml           # Netlify alternative: static site + /api proxy
 ├── .env.example
 └── DEPLOY.md              # free hosting guide
 ```
@@ -149,7 +162,8 @@ python -m pytest -q
 |---|---|---|
 | `GROQ_API_KEYS` | yes | Chat answers and translated remedies. Comma-separated; used in rotation |
 | `OPENWEATHER_API_KEY` | yes | Weather card and chat context |
-| `MANDI_API_KEY` | yes | Mandi prices (data.gov.in) |
+| `MANDI_API_KEY` | yes | Mandi prices (data.gov.in). Also set on Vercel for the relay |
+| `MANDI_RELAY_URL` | no | e.g. `https://krishivaaniai.vercel.app/api/mandi-day`. Needed when the server runs outside India |
 | `GROQ_MODEL` | no | Defaults to `openai/gpt-oss-120b` |
 | `GEMINI_API_KEY` / `GEMINI_MODEL` | no | Use Gemini instead; only when `GROQ_API_KEYS` is empty |
 | `PORT` | no | Defaults to `5000` |
@@ -163,16 +177,23 @@ python -m pytest -q
 | `POST` | `/api/analyze` | form-data `image`, `lang` | `class`, `confidence`, `confident`, `top[3]`, `remedy`, `inference_ms` |
 | `POST` | `/api/chat` | JSON `query`, `lang`, `lat`, `lon`, `mandi`, `history[]` | `reply` |
 | `GET` | `/api/weather` | `lat`&`lon` or `city` | `temp`, `description`, `humidity`, `wind_kmh`, … |
-| `GET` | `/api/mandi` | `market`, `commodity` | `records[]` with min/max/modal price |
+| `GET` | `/api/mandi` | `state`, `commodity` (both optional) | `records[]` best price first, `summary`, today's `states[]` and `commodities[]`; `loading: true` while the day's data downloads |
 | `POST` | `/api/tts` | JSON `text`, `lang` | `audio` (base64 MP3) |
-| `GET` | `/healthz` | — | `ok`, model info, which keys are `configured` (booleans) |
+| `GET` | `/healthz` | — | `ok`, model info, which keys are `configured` (booleans), mandi data status |
 
 Analyze, chat and TTS return `429` when the per-IP rate limit is hit.
 
 ## Deploy for free
 
-Short version: on **Render**, *New → Blueprint →* this repo, paste the three keys, done (free plan, `render.yaml` is included).
-Optionally put the front-end on **Vercel** or **Netlify** and point `/api` at the Space.
+This project runs entirely on free tiers:
+
+| Part | Host | Live URL |
+|---|---|---|
+| Website + mandi relay | Vercel (Hobby), root directory `web/` | https://krishivaaniai.vercel.app |
+| API + leaf model | Render (Free), from `render.yaml` | https://krishivaani-bluj.onrender.com |
+
+Short version: on **Render**, *New → Blueprint →* this repo and paste the keys; on **Vercel**, import the repo with
+root directory `web`, add `MANDI_API_KEY`, then set `MANDI_RELAY_URL` on Render. Every push to `main` redeploys both.
 Full steps: **[DEPLOY.md](DEPLOY.md)**.
 
 ## The model

@@ -317,7 +317,8 @@ HTTP_HEADERS = {'User-Agent': 'KrishiVaani/1.0 (+https://github.com/Ankit-Basu/K
 # which fetches the day's data from an Indian IP. Without it we call data.gov.in directly.
 MANDI_RELAY_URL = os.getenv('MANDI_RELAY_URL', '').strip()
 MANDI_RETRY_AFTER = 120  # seconds to wait after a failed download before trying again
-_mandi = {'at': 0.0, 'records': [], 'loading': False, 'retry_at': 0.0, 'done': threading.Event(), 'source': None}
+_mandi = {'at': 0.0, 'records': [], 'loading': False, 'retry_at': 0.0, 'done': threading.Event(), 'source': None,
+          'started': 0.0, 'attempts': 0, 'last_error': None, 'last_seconds': None}
 _mandi['done'].set()
 _mandi_lock = threading.Lock()
 
@@ -377,21 +378,34 @@ def fetch_mandi_day():
     return out
 
 
+MANDI_STUCK_AFTER = 90  # a download running longer than this is considered hung; start a new one
+
+
+def _mandi_error(exc):
+    """Short, key-free description of a download error (URLs can carry the api-key)."""
+    status = getattr(getattr(exc, 'response', None), 'status_code', None)
+    return f'{type(exc).__name__}' + (f' HTTP {status}' if status else '')
+
+
 def _refresh_mandi(done):
+    started = time.monotonic()
     try:
         fresh = fetch_mandi_day()
         if not fresh:
             raise RuntimeError('AGMARKNET returned no usable records')
         with _mandi_lock:
-            _mandi.update(at=time.monotonic(), records=fresh, retry_at=0.0)
-        app.logger.info('mandi prices loaded: %d records via %s', len(fresh), _mandi['source'])
-    except Exception:
-        app.logger.exception('mandi download failed; retrying in %ss', MANDI_RETRY_AFTER)
+            _mandi.update(at=time.monotonic(), records=fresh, retry_at=0.0, last_error=None)
+        app.logger.info('mandi prices loaded: %d records via %s in %.1fs',
+                        len(fresh), _mandi['source'], time.monotonic() - started)
+    except Exception as exc:
+        app.logger.warning('mandi download failed (%s); retrying in %ss', _mandi_error(exc), MANDI_RETRY_AFTER)
         with _mandi_lock:
-            _mandi['retry_at'] = time.monotonic() + MANDI_RETRY_AFTER
+            _mandi.update(retry_at=time.monotonic() + MANDI_RETRY_AFTER, last_error=_mandi_error(exc))
     finally:
         with _mandi_lock:
-            _mandi['loading'] = False
+            if _mandi['done'] is done:  # a newer attempt may have replaced a hung one
+                _mandi['loading'] = False
+            _mandi['last_seconds'] = round(time.monotonic() - started, 1)
         done.set()
 
 
@@ -404,8 +418,11 @@ def mandi_records(wait=8.0):
         records = _mandi['records']
         if records and now - _mandi['at'] < MANDI_TTL:
             return records
-        if not _mandi['loading'] and now >= _mandi['retry_at']:
-            _mandi.update(loading=True, done=threading.Event())
+        hung = _mandi['loading'] and now - _mandi['started'] > MANDI_STUCK_AFTER
+        if hung or (not _mandi['loading'] and now >= _mandi['retry_at']):
+            if hung:
+                _mandi['last_error'] = f'previous download hung for over {MANDI_STUCK_AFTER}s'
+            _mandi.update(loading=True, done=threading.Event(), started=now, attempts=_mandi['attempts'] + 1)
             threading.Thread(target=_refresh_mandi, args=(_mandi['done'],), daemon=True).start()
         if records:
             return records  # stale copy while a refresh runs
@@ -511,7 +528,10 @@ def healthz():
         },
         'mandi': {'via': 'relay' if MANDI_RELAY_URL else 'direct', 'records': len(_mandi['records']),
                   'loading': _mandi['loading'],
-                  'age_min': round((time.monotonic() - _mandi['at']) / 60) if _mandi['records'] else None},
+                  'age_min': round((time.monotonic() - _mandi['at']) / 60) if _mandi['records'] else None,
+                  'attempts': _mandi['attempts'], 'last_error': _mandi['last_error'],
+                  'last_seconds': _mandi['last_seconds'],
+                  'running_s': round(time.monotonic() - _mandi['started']) if _mandi['loading'] else None},
         'llm': {'provider': 'groq' if GROQ_API_KEYS else 'gemini' if GEMINI_API_KEY else None,
                 'model': GROQ_MODEL if GROQ_API_KEYS else GEMINI_MODEL,
                 'keys': len(GROQ_API_KEYS) if GROQ_API_KEYS else int(bool(GEMINI_API_KEY))},
