@@ -53,7 +53,7 @@ def mandi_row(state, market, commodity, modal, district='Dist'):
 # 2,500 rows -> the API is paged (1,000 per page): 3 requests
 MANDI_ROWS = (
     [mandi_row('Punjab', f'Mkt{i}', 'Wheat', 2400 + i) for i in range(30)]
-    + [mandi_row('Punjab', 'Khanna', 'Potato', 900)]
+    + [mandi_row('Punjab', 'Khanna', 'Potato', 900), mandi_row('Punjab', 'Khanna', 'Potato', 950)]  # two varieties
     + [mandi_row('Punjab', 'Patti', 'Carrot', 1)]  # data-entry slip: must be dropped
     + [mandi_row('Keralam', 'Mukkom', 'Banana', 4000)]
     + [mandi_row('Uttar Pradesh', f'Up{i}', 'Paddy(Common)', 2200) for i in range(2468)]
@@ -375,3 +375,9 @@ def test_rate_limit_returns_429(client, monkeypatch):
     # a different client IP has its own budget
     res = client.post('/api/chat', json={'query': 'hi'}, headers={'X-Forwarded-For': '10.0.0.9'})
     assert res.status_code == 200
+
+
+def test_mandi_counts_a_market_once_even_with_several_varieties(client, monkeypatch):
+    monkeypatch.setattr(server.requests, 'get', fake_mandi_api([]))
+    data = client.get('/api/mandi?state=Punjab&commodity=Potato').get_json()
+    assert len(data['records']) == 2 and data['summary']['markets'] == 1

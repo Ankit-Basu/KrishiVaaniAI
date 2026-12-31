@@ -508,7 +508,7 @@ def mandi_view(state=None, commodity=None, limit=12):
         'commodities': crops,
         'records': rows[:limit],
         'summary': {
-            'markets': len(rows),
+            'markets': len({(r['district'], r['market']) for r in rows}),  # a market can list several varieties
             'avg_modal': round(sum(modal) / len(modal)) if modal else None,
             'best': rows[0]['market'] if rows else None,
             'date': rows[0]['arrival_date'] if rows else None,

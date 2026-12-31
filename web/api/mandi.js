@@ -61,7 +61,7 @@ function view(rows, state, commodity, limit = 12) {
   const list = inState.filter((r) => r.commodity === crop).sort((a, b) => b.modal_price - a.modal_price);
   const modal = list.map((r) => r.modal_price);
   const summary = {
-    markets: list.length,
+    markets: new Set(list.map((r) => `${r.district}|${r.market}`)).size, // a market can list several varieties
     avg_modal: modal.length ? Math.round(modal.reduce((a, b) => a + b, 0) / modal.length) : null,
     best: list[0] ? list[0].market : null,
     date: list[0] ? list[0].arrival_date : null,
