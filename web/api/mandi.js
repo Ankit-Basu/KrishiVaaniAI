@@ -15,9 +15,16 @@ let memo = { at: 0, rows: null }; // warm instances reuse the cleaned rows for 1
 async function dayRows(req) {
   if (memo.rows && Date.now() - memo.at < 10 * 60 * 1000) return memo.rows;
   const url = process.env.MANDI_DAY_URL || `https://${req.headers.host}/api/mandi-day`;
-  const res = await fetch(url, { signal: AbortSignal.timeout(45000) });
-  if (!res.ok) throw new Error(`mandi-day HTTP ${res.status}`);
-  const { records = [] } = await res.json();
+  let day;
+  try {
+    const res = await fetch(url, { signal: AbortSignal.timeout(50000) });
+    if (!res.ok) throw new Error(`mandi-day HTTP ${res.status}`);
+    day = await res.json();
+  } catch (err) {
+    if (memo.rows) return memo.rows; // an older copy beats no prices
+    throw err;
+  }
+  const records = (day.records || []).map((row) => Object.fromEntries(day.fields.map((f, i) => [f, row[i]])));
   const rows = [];
   for (const r of records) {
     const rec = {
@@ -81,6 +88,7 @@ module.exports = async (req, res) => {
     res.setHeader('Cache-Control', 'public, s-maxage=900, stale-while-revalidate=1800');
     res.status(200).json(view(rows, state, commodity));
   } catch (err) {
+    console.error('mandi failed:', err.message);
     res.setHeader('Cache-Control', 'no-store');
     res.status(200).json({ prices: 'Mandi prices unavailable right now.', records: [], states: [], commodities: [] });
   }

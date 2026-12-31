@@ -308,7 +308,7 @@ def reverse_state(lat, lon):
 MANDI_FIELDS = ('state', 'district', 'market', 'commodity', 'variety', 'arrival_date',
                 'min_price', 'max_price', 'modal_price')
 MANDI_TTL = 3600
-MANDI_PAGE = 1000
+MANDI_PAGE = 10000  # few big pages; many small ones get HTTP 429
 MIN_PLAUSIBLE_PRICE = 100  # ₹ per quintal
 # data.gov.in stalls requests that use the default python-requests User-Agent
 HTTP_HEADERS = {'User-Agent': 'KrishiVaani/1.0 (+https://github.com/Ankit-Basu/KrishiVaaniAI)',
@@ -370,12 +370,16 @@ def _get_json_with_deadline(url, deadline=MANDI_DOWNLOAD_DEADLINE):
 def _download_rows():
     """Raw rows of today's AGMARKNET dataset, via the Mumbai relay or directly (pages in parallel)."""
     if MANDI_RELAY_URL:
-        return _get_json_with_deadline(MANDI_RELAY_URL).get('records', []), 'relay'
+        day = _get_json_with_deadline(MANDI_RELAY_URL)
+        rows = day.get('records', [])
+        if day.get('fields'):  # compact form: each row is a list in `fields` order
+            rows = [dict(zip(day['fields'], row)) for row in rows]
+        return rows, 'relay'
     first = _mandi_page(0)
     rows = list(first.get('records', []))
     total = int(first.get('total') or len(rows))
-    offsets = range(MANDI_PAGE, min(total, 30 * MANDI_PAGE), MANDI_PAGE)
-    with ThreadPoolExecutor(max_workers=4) as pool:
+    offsets = range(MANDI_PAGE, min(total, 6 * MANDI_PAGE), MANDI_PAGE)
+    with ThreadPoolExecutor(max_workers=2) as pool:
         for page in pool.map(_mandi_page, offsets):
             rows.extend(page.get('records', []))
     return rows, 'direct'

@@ -228,6 +228,7 @@ def test_weather_failure_returns_friendly_message(client, monkeypatch):
 
 def test_mandi_downloads_all_pages_once_with_user_agent(client, monkeypatch):
     calls = []
+    monkeypatch.setattr(server, 'MANDI_PAGE', 1000)
     monkeypatch.setattr(server.requests, 'get', fake_mandi_api(calls))
     for _ in range(3):
         client.get('/api/mandi?state=Punjab&commodity=Wheat')
@@ -295,7 +296,8 @@ def test_mandi_uses_relay_when_configured(client, monkeypatch):
 
     def get(url, **k):
         seen.append(url)
-        return FakeResponse({'records': MANDI_ROWS})
+        fields = list(server.MANDI_FIELDS)
+        return FakeResponse({'fields': fields, 'records': [[r[f] for f in fields] for r in MANDI_ROWS]})
     monkeypatch.setattr(server.requests, 'get', get)
     data = client.get('/api/mandi?state=Punjab&commodity=Wheat').get_json()
     assert data['summary']['markets'] == 30 and seen == ['https://relay.example/api/mandi-day']
