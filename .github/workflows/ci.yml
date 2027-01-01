@@ -23,6 +23,9 @@ jobs:
       - name: Backend tests
         run: python -m pytest -q
 
+      - name: Mandi price tests
+        run: node --test tests/mandi.test.js
+
       - name: Front-end syntax check
         run: node --check web/main.js && node --check web/sw.js && node --check web/api/mandi-day.js && node --check web/api/mandi.js
 

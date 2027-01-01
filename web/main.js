@@ -87,6 +87,7 @@ const translations = {
     mandiEmpty: 'No prices for this market and crop today. Try another market or crop.',
     variety: 'Variety', min: 'Min', max: 'Max', modal: 'Modal', market: 'Market', stateLabel: 'State',
     mandiSummary: '{n} markets · avg {avg}',
+    olderPrices: 'No {crop} prices from {state} yet today. Showing prices from {date}.',
     cropNotToday: 'No {crop} prices from {state} today. Showing {shown}.', bestPrice: 'Best price', loadingMandi: "Loading today's prices…",
     tipRain: 'Rain expected — hold off on spraying and fertiliser top-dressing.',
     tipWind: 'Windy — spray drift is likely; spray early morning instead.',
@@ -122,6 +123,7 @@ Object.assign(translations.hi, {
   mandiEmpty: 'आज इस मंडी और फ़सल के भाव नहीं मिले। दूसरी मंडी या फ़सल चुनें।',
   variety: 'किस्म', min: 'न्यूनतम', max: 'अधिकतम', modal: 'मॉडल', market: 'मंडी', stateLabel: 'राज्य',
   mandiSummary: '{n} मंडियाँ · औसत {avg}',
+  olderPrices: 'आज {state} से {crop} के भाव अभी नहीं आए। {date} के भाव दिखा रहे हैं।',
   cropNotToday: 'आज {state} से {crop} के भाव नहीं आए। {shown} के भाव दिखा रहे हैं।', bestPrice: 'सबसे अच्छा भाव', loadingMandi: 'आज के भाव लोड हो रहे हैं…',
   tipRain: 'बारिश की संभावना — छिड़काव और खाद डालना अभी रोकें।',
   tipWind: 'तेज़ हवा — दवा उड़ सकती है; सुबह जल्दी छिड़काव करें।',
@@ -152,6 +154,25 @@ async function api(path, options) {
   try { data = await res.json(); } catch (_) { /* non-JSON */ }
   if (!res.ok && !(data && data.reply)) throw new Error((data && data.error) || `HTTP ${res.status}`);
   return data || {};
+}
+
+// Ask the assistant. A request that stalls is dropped after CHAT_TIMEOUT_MS and sent once more.
+// (The server gives up on its own after ~30 s; the limit also leaves room for Render waking up.)
+const CHAT_TIMEOUT_MS = 35000;
+async function askAssistant(body) {
+  for (let attempt = 1; ; attempt++) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), CHAT_TIMEOUT_MS);
+    try {
+      return await api('/api/chat', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: ctrl.signal,
+      });
+    } catch (e) {
+      if (!ctrl.signal.aborted || attempt === 2) throw e;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
 }
 
 // Turn "Tomato__Tomato_YellowLeaf__Curl_Virus" into { crop: "Tomato", name: "Yellow Leaf Curl Virus" }
@@ -345,11 +366,8 @@ async function sendQuery(evt) {
   addMessage('user', query);
   const pending = addMessage('bot', null);
   try {
-    const data = await api('/api/chat', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        query, lang: state.lang, lat: state.lat, lon: state.lon, mandi: state.mandiText, history: state.history.slice(-6),
-      }),
+    const data = await askAssistant({
+      query, lang: state.lang, lat: state.lat, lon: state.lon, mandi: state.mandiText, history: state.history.slice(-6),
     });
     const reply = (data.reply || 'No reply.').trim();
     finishBotMessage(pending, reply);
@@ -442,7 +460,10 @@ function renderMandi(data) {
     ? `<p class="note note--warn">${esc(t('cropNotToday').replace('{crop}', state.askedCrop).replace('{state}', data.state).replace('{shown}', data.commodity))}</p>`
     : '';
   const summary = t('mandiSummary').replace('{n}', s.markets ?? rows.length).replace('{avg}', fmtINR(s.avg_modal));
-  el.mandi.innerHTML = `${missing}
+  const older = data.previous_day
+    ? `<p class="note note--warn">${esc(t('olderPrices').replace('{crop}', data.commodity).replace('{state}', data.state).replace('{date}', s.date))}</p>`
+    : '';
+  el.mandi.innerHTML = `${missing}${older}
     <p class="mandi__summary"><span>${esc(summary)}</span><span>${esc(s.date || '')}</span></p>
     <table class="prices">
       <thead><tr><th>${esc(t('market'))}</th><th class="num">${esc(t('min'))}</th><th class="num">${esc(t('max'))}</th><th class="num">${esc(t('modal'))}</th></tr></thead>

@@ -3,6 +3,8 @@
 // plus the states/crops that have data today. Same response shape as the Flask /api/mandi.
 // The raw day dataset comes from /api/mandi-day, which Vercel's CDN caches for 30 minutes,
 // so this function is fast and data.gov.in is called rarely.
+const { indiaDate } = require('./mandi-day.js');
+
 const MIN_PLAUSIBLE_PRICE = 100; // ₹/quintal; below this is a data-entry slip or a per-bunch price
 const STATE_ALIASES = {
   kerala: 'keralam', chhattisgarh: 'chattisgarh', delhi: 'nctofdelhi', orissa: 'odisha', pondicherry: 'puducherry',
@@ -10,23 +12,21 @@ const STATE_ALIASES = {
 const norm = (s) => String(s || '').toLowerCase().replace(/[^a-z]/g, '');
 const toInt = (v) => { const n = Math.trunc(Number(v)); return Number.isFinite(n) ? n : null; };
 
-let memo = { at: 0, rows: null }; // warm instances reuse the cleaned rows for 10 minutes
+// Markets report through the day, so in the morning today's list is nearly empty. Until a state has
+// today's prices for a crop, show that crop's prices from the previous day (clearly dated).
+let memo = { at: 0, ttl: 0, rows: null, complete: false }; // warm instances reuse the cleaned rows
+let memoPrev = { day: '', rows: null };
 
-async function dayRows(req) {
-  if (memo.rows && Date.now() - memo.at < 10 * 60 * 1000) return memo.rows;
-  const url = process.env.MANDI_DAY_URL || `https://${req.headers.host}/api/mandi-day`;
-  let day;
-  try {
-    const res = await fetch(url, { signal: AbortSignal.timeout(50000) });
-    if (!res.ok) throw new Error(`mandi-day HTTP ${res.status}`);
-    day = await res.json();
-  } catch (err) {
-    if (memo.rows) return memo.rows; // an older copy beats no prices
-    throw err;
-  }
-  const records = (day.records || []).map((row) => Object.fromEntries(day.fields.map((f, i) => [f, row[i]])));
+async function fetchDay(url, timeoutMs) {
+  const res = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
+  if (!res.ok) throw new Error(`mandi-day HTTP ${res.status}`);
+  return cleanRows(await res.json());
+}
+
+function cleanRows(day) {
   const rows = [];
-  for (const r of records) {
+  for (const row of day.records || []) {
+    const r = Object.fromEntries(day.fields.map((f, i) => [f, row[i]]));
     const rec = {
       state: (r.state || '').trim(), district: (r.district || '').trim(), market: (r.market || '').trim(),
       commodity: (r.commodity || '').trim(), variety: (r.variety || '').trim(), arrival_date: r.arrival_date,
@@ -34,8 +34,36 @@ async function dayRows(req) {
     };
     if (rec.state && rec.commodity && (rec.modal_price || 0) >= MIN_PLAUSIBLE_PRICE) rows.push(rec);
   }
-  if (rows.length) memo = { at: Date.now(), rows };
   return rows;
+}
+
+// Today's rows, plus the previous day's rows for each state + crop with nothing today.
+// A state + crop therefore never mixes prices from two days.
+function mergeDays(today, previous) {
+  const key = (r) => `${norm(r.state)}|${r.commodity.toLowerCase()}`;
+  const have = new Set(today.map(key));
+  return [...today, ...previous.filter((r) => !have.has(key(r)))];
+}
+
+async function dayRows(req) {
+  if (memo.rows && Date.now() - memo.at < memo.ttl) return memo;
+  const url = process.env.MANDI_DAY_URL || `https://${req.headers.host}/api/mandi-day`;
+  const day = indiaDate();
+  const [now, prev] = await Promise.allSettled([
+    fetchDay(url, 50000),
+    // `for` only gives the CDN a new cache entry each day
+    memoPrev.day === day ? memoPrev.rows : fetchDay(`${url}?day=previous&for=${encodeURIComponent(day)}`, 50000),
+  ]);
+  for (const r of [now, prev]) if (r.status === 'rejected') console.error('mandi day failed:', r.reason.message);
+  const today = now.status === 'fulfilled' ? now.value : [];
+  const previous = prev.status === 'fulfilled' ? prev.value : [];
+  if (previous.length) memoPrev = { day, rows: previous };
+  const rows = mergeDays(today, previous);
+  const complete = now.status === 'fulfilled' && previous.length > 0;
+  if (!complete && memo.rows) return memo; // an older full copy beats a partial one
+  if (!rows.length) throw new Error('no prices from either day');
+  memo = { at: Date.now(), ttl: complete ? 10 * 60 * 1000 : 60 * 1000, rows, complete };
+  return memo;
 }
 
 function matchState(wanted, states) {
@@ -73,6 +101,7 @@ function view(rows, state, commodity, limit = 12) {
     : 'No mandi price data found.';
   return {
     state: chosenState, commodity: crop, states, commodities: crops, records: top, summary, prices,
+    previous_day: Boolean(summary.date) && summary.date !== indiaDate(), // today's prices aren't in yet
     requested_state_found: Boolean(state) && matchState(state, states) !== null,
     requested_commodity_found: found,
   };
@@ -84,8 +113,8 @@ module.exports = async (req, res) => {
   const state = (q.get('state') || '').slice(0, 60);
   const commodity = (q.get('commodity') || '').slice(0, 60);
   try {
-    const rows = await dayRows(req);
-    res.setHeader('Cache-Control', 'public, s-maxage=900, stale-while-revalidate=1800');
+    const { rows, complete } = await dayRows(req);
+    res.setHeader('Cache-Control', complete ? 'public, s-maxage=900, stale-while-revalidate=1800' : 'public, s-maxage=60');
     res.status(200).json(view(rows, state, commodity));
   } catch (err) {
     console.error('mandi failed:', err.message);
@@ -94,4 +123,5 @@ module.exports = async (req, res) => {
   }
 };
 
-module.exports.view = view; // for local tests
+module.exports.view = view; // for tests
+module.exports.mergeDays = mergeDays;

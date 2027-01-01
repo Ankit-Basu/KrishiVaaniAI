@@ -55,7 +55,7 @@ The UI is a pixel-art interface built with plain HTML/CSS/JS (no build step): pi
 - **Abuse protection.** Several Groq keys used in rotation, skipping any key that is rate-limited or rejected; per-IP rate limit on the LLM-backed endpoints (`RATE_LIMIT_PER_MIN`), input length caps, a 16 MB upload limit, language codes validated against an allow-list.
 - **Safe by default.** The static route can't serve `.env` or source files. Errors never echo upstream exceptions (they can contain API keys), and `/healthz` reports only *whether* keys are set.
 - **Honest ML.** Below 60% confidence the UI says "Not sure", explains why and shows the alternatives instead of guessing.
-- **Tested.** 26 pytest tests with all external APIs mocked; GitHub Actions runs them, then builds the Docker image and checks `/healthz`.
+- **Tested.** 36 pytest tests and 3 mandi price tests, with all external APIs mocked; GitHub Actions runs them, then builds the Docker image and checks `/healthz`.
 
 ## Screenshots
 

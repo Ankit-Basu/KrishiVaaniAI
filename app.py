@@ -213,13 +213,47 @@ def plain_text(text):
     return re.sub(r'\n{3,}', '\n\n', text).strip()
 
 
+def with_deadline(fn, seconds):
+    """Run fn() and return its result, or raise TimeoutError after `seconds` in total. requests'
+    own timeouts don't cover everything (a DNS lookup, for one), so a stalled call could otherwise
+    hang the visitor's request. The stalled thread is a daemon and is simply left behind."""
+    box, done = {}, threading.Event()
+
+    def run():
+        try:
+            box['value'] = fn()
+        except Exception as exc:
+            box['error'] = exc
+        finally:
+            done.set()
+
+    threading.Thread(target=run, daemon=True).start()
+    if not done.wait(seconds):
+        raise TimeoutError(f'no answer within {seconds}s')
+    if 'error' in box:
+        raise box['error']
+    return box['value']
+
+
+LLM_DEADLINE = 12  # seconds per try; answers normally take 1-2 s
+LLM_TRIES = 2
+
+
 def llm(prompt, **kwargs):
-    """Ask the configured model (Groq if keys are set, else Gemini). Raises on failure."""
+    """Ask the configured model (Groq if keys are set, else Gemini). A stalled call is dropped
+    after LLM_DEADLINE seconds and tried once more. Raises on failure."""
     if GROQ_API_KEYS:
-        return groq(prompt, **kwargs)
-    if GEMINI_API_KEY:
-        return gemini(prompt, **kwargs)
-    raise RuntimeError('No LLM API key configured')
+        ask = groq
+    elif GEMINI_API_KEY:
+        ask = gemini
+    else:
+        raise RuntimeError('No LLM API key configured')
+    for attempt in range(1, LLM_TRIES + 1):
+        try:
+            return with_deadline(lambda: ask(prompt, **kwargs), LLM_DEADLINE)
+        except TimeoutError:
+            app.logger.warning('llm call stalled (try %d/%d)', attempt, LLM_TRIES)
+    raise TimeoutError('The model did not answer in time')
 
 
 def translate_text(text, target_lang):
@@ -245,7 +279,8 @@ def generate_remedy(disease_name, lang='en'):
     try:
         return llm(
             'You are an expert plant pathologist. In one or two sentences, give a practical field-level remedy '
-            'for this crop disease that an Indian farmer can follow. Plain text, no bullet points or asterisks.\n'
+            'for this crop disease that an Indian farmer can follow. Plain text, no bullet points or asterisks. '
+            'Do not state pesticide doses; say to follow the product label.\n'
             f'Language: {lang}\nDisease: {disease_name}',
             timeout=15, temperature=0.6, max_tokens=600,
         )
@@ -608,10 +643,15 @@ def analyze():
     })
 
 
+WEATHER_DEADLINE = 15        # the weather card
+CHAT_WEATHER_DEADLINE = 5    # chat can answer without weather, so don't wait long
+
+
 @app.route('/api/weather', methods=['GET'])
 def weather():  # cached, so not rate limited
     try:
-        return jsonify(get_weather(request.args.get('lat'), request.args.get('lon'), request.args.get('city')))
+        lat, lon, city = (request.args.get(k) for k in ('lat', 'lon', 'city'))
+        return jsonify(with_deadline(lambda: get_weather(lat, lon, city), WEATHER_DEADLINE))
     except Exception:
         app.logger.exception('weather lookup failed')
         return jsonify({'weather': 'Weather unavailable right now.'})
@@ -671,6 +711,12 @@ Weather: {weather}
 MandiPrices: {mandi}
 PreferredLanguage: {lang}
 
+### CropFacts
+- Wheat: first irrigation about 21 days after sowing (20-25 days, crown root initiation stage). This is the
+  most important one; do not advise it earlier. Later ones are usually at tillering, jointing, flowering and
+  grain filling, depending on soil and rain.
+- Hindi names: माहू, माहो, चेपा = aphids (an insect, not a disease); सफेद मक्खी = whitefly; झुलसा = blight.
+
 ### ConversationSoFar
 {history}
 
@@ -680,7 +726,13 @@ PreferredLanguage: {lang}
 ### Guidelines
 - Reply in the preferred language, in plain text: no Markdown, no asterisks, no headings, no tables.
 - Keep it short and practical: at most about 120 words, or up to 5 short numbered steps.
-- Give doses per litre or per acre where relevant, and mention safety (gloves, waiting period) for chemicals.
+- Pesticides (insecticide, fungicide, herbicide): suggest non-chemical steps and neem-based products first.
+  Do not recommend a chemical by name, since some are banned or restricted in India; say the local Krishi Vigyan
+  Kendra (KVK) can name one approved for that crop and pest. You may discuss a chemical the farmer names.
+  NEVER state a dose, dilution, strength, spray volume or waiting period for any pesticide, neem included, even
+  if asked or if one appears earlier in the conversation: tell the farmer to follow the product label, and to
+  wear gloves and a mask.
+- Use the crop facts below when they apply. If you are not sure of a number, say so instead of guessing.
 - Only quote mandi prices that appear in MandiPrices above. Never invent prices, trends or percentages;
   if the needed prices are missing, say so and suggest picking the state and crop in the Mandi prices card.
 
@@ -708,7 +760,8 @@ def chat():
     if not query:
         return jsonify({'reply': 'Please type a question.'}), 400
     try:
-        weather_context = 'Current weather: ' + get_weather(data.get('lat'), data.get('lon'))['weather']
+        current = with_deadline(lambda: get_weather(data.get('lat'), data.get('lon')), CHAT_WEATHER_DEADLINE)
+        weather_context = 'Current weather: ' + current['weather']
     except Exception:
         weather_context = 'Weather data unavailable.'
     prompt = CHAT_PROMPT.format(

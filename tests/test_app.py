@@ -362,6 +362,31 @@ def test_groq_all_keys_limited_gives_polite_chat_reply(client, monkeypatch):
 
 
 # ---------------------------------------------------------------- tts + rate limit
+def test_stalled_model_call_is_dropped_and_retried(client, monkeypatch):
+    calls = []
+
+    def ask(prompt, **k):
+        calls.append(1)
+        if len(calls) == 1:
+            time.sleep(2)  # stalls past every requests timeout
+        return 'second try'
+    monkeypatch.setattr(server, 'GROQ_API_KEYS', ['k1'])
+    monkeypatch.setattr(server, 'groq', ask)
+    monkeypatch.setattr(server, 'get_weather', lambda *a, **k: {'weather': 'x'})
+    monkeypatch.setattr(server, 'LLM_DEADLINE', 0.2)
+    assert client.post('/api/chat', json={'query': 'hi'}).get_json()['reply'] == 'second try'
+    assert len(calls) == 2
+
+
+def test_chat_answers_even_if_weather_stalls(client, monkeypatch):
+    prompts = []
+    monkeypatch.setattr(server, 'llm', lambda p, **k: prompts.append(p) or 'ok')
+    monkeypatch.setattr(server, 'get_weather', lambda *a, **k: time.sleep(2))
+    monkeypatch.setattr(server, 'CHAT_WEATHER_DEADLINE', 0.1)
+    assert client.post('/api/chat', json={'query': 'hi'}).get_json()['reply'] == 'ok'
+    assert 'Weather data unavailable' in prompts[0]
+
+
 def test_tts_requires_text(client):
     assert client.post('/api/tts', json={}).status_code == 400
 
